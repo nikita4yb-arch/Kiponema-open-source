@@ -36,6 +36,20 @@ function Rich({body,db,open}){
  })
  return <div className="rich"><Markdown remarkPlugins={[remarkGfm]} components={{a:({href,children})=>href?.startsWith('#note-')?<button className="inlineLink" onPointerEnter={e=>preview(href.slice(6),e)} onPointerLeave={hide} onFocus={e=>preview(href.slice(6),e)} onBlur={hide} onClick={()=>{hide();open(href.slice(6))}}>{children}</button>:<span title={href}>{children} {href&&<code>{href}</code>}</span>,img:({alt})=><i>{alt}</i>}}>{source}</Markdown>{hover&&<div className="peek" style={{left:hover.x,top:hover.y}}><small>{hover.n.area}</small><b>{hover.n.title}</b><p>{hover.n.text.replace(/\[\[([^\]]+)\]\]/g,'$1').slice(0,155)}</p></div>}</div>
 }
+function Decision({n,db,archive}){
+ const [state,S]=useState(n.decisionState==='current'?'deferred':n.decisionState)
+ const [reason,R]=useState(n.decisionReason||''),[next,N]=useState(n.supersededBy?.[0]||''),[q,Q]=useState('')
+ const options=db.nodes.filter(m=>m.id!==n.id&&!m.archived&&m.decisionState==='current'&&m.title.toLowerCase().includes(q.toLowerCase()))
+ return <details className="decisionEdit"><summary>Изменить актуальность</summary>
+ <div><select aria-label="Статус" value={state} onChange={e=>S(e.target.value)}>
+ <option value="deferred">Отложено</option><option value="replaced">Заменено новым решением</option><option value="cancelled">Отменено</option><option value="current">Актуально</option></select>
+ {state==='replaced'&&<><input placeholder="Найти новое решение" value={q} onChange={e=>{Q(e.target.value);N('')}}/>
+ <select aria-label="Новое решение" value={next} onChange={e=>N(e.target.value)}><option value="">Выбери новое решение</option>
+ {options.map(m=><option key={m.id} value={m.id}>{m.title}</option>)}</select></>}
+ {state!=='current'&&<input value={reason} maxLength={600} placeholder="Почему это больше не актуально?" onChange={e=>R(e.target.value)}/>}
+ <small>{state==='current'?'Запись вернётся в общий поиск.':'Запись останется в архиве. ИИ пропустит её при обычном поиске.'}</small>
+ <button className="primary" disabled={state==='replaced'&&!next} onClick={()=>archive(n,{decisionState:state,decisionReason:state==='current'?'':reason,supersededBy:state==='replaced'?[next]:[],archived:state!=='current'})}>Сохранить статус</button></div></details>
+}
 export function Reader({n,db,idx,open,close,edit,goLocal,startLink,star,toggle,archive,remove,prev,next}){
  const [history,H]=useState(false),[confirm,C]=useState(false)
  const versions=db.history.filter(v=>v.before?.id===n.id)
@@ -45,9 +59,10 @@ export function Reader({n,db,idx,open,close,edit,goLocal,startLink,star,toggle,a
  if(earlier.length)sections.unshift([History,'Предыдущие решения',earlier])
  return <aside className="reader"><div className="bar"><button title="Назад" disabled={!prev} onClick={prev}><ArrowLeft/></button><button title="Вперёд" disabled={!next} onClick={next}><ArrowRight/></button><span/>{!db.readOnly&&<button title="История правок" onClick={()=>motion(()=>H(!history))}><History/></button>}<button title="Избранное" onClick={toggle}><Star className={star?'star':''}/></button><button title="Закрыть" onClick={close}><X/></button></div>
  <div className="readbody"><small className="areaTag" style={{color:hue(n.area)}}><Mark a={n.area}/>{[n.area,...n.extraAreas].filter(Boolean).join(' · ')||'Без области'}</small><h2>{n.title}</h2>{n.created!=null&&<><small>Создано {date(n.created,n.createdDateOnly)}</small><br/></>}<small>Обновлено {date(n.updated,n.dateOnly)} · Версия {n.revision}</small>
- {n.archived&&<section className="decision">В архиве · не использовать как актуальное знание</section>}
- {stateLabel[n.decisionState]&&<section className="decision"><h3>{stateLabel[n.decisionState]}</h3>{newer.map(item=><button key={item.id} className="statline" onClick={()=>open(item.id)}><ArrowUpRight/><span>{item.title}</span></button>)}</section>}
+ {n.archived&&!stateLabel[n.decisionState]&&<section className="decision">В архиве · не использовать как актуальное знание</section>}
+ {stateLabel[n.decisionState]&&<section className="decision"><h3>{stateLabel[n.decisionState]}</h3>{n.decisionReason&&<p>{n.decisionReason}</p>}{newer.map(item=><button key={item.id} className="statline" onClick={()=>open(item.id)}><ArrowUpRight/><span>{item.title}</span></button>)}</section>}
  <div className="actions">{!db.readOnly&&!n.mergedInto&&<button className="plain" onClick={()=>edit(n)}><PenLine/>Изменить</button>}{!n.archived&&<button className="plain" onClick={goLocal}><Focus/>Локальный граф</button>}{!n.archived&&!db.readOnly&&<button className="plain" onClick={startLink}><Link2/>Связать</button>}{db.local&&!n.mergedInto&&<button className="plain" onClick={()=>archive(n)}>{n.archived?<><ArchiveRestore/>Вернуть из архива</>:<><Archive/>В архив</>}</button>}</div>
+ {db.local&&!n.mergedInto&&<Decision key={n.revision} n={n} db={db} archive={archive}/>}
  {history?<><h3>История версий</h3>{!versions.length&&<small>Нет предыдущих версий</small>}{versions.map((v,i)=><details key={i}><summary>{date(v.at)} · {v.before.title}</summary><p>{v.before.text}</p>{!n.mergedInto&&<button className="plain" onClick={()=>edit({...v.before,id:n.id,revision:n.revision,area:n.area,extraAreas:n.extraAreas})}>Открыть в редакторе</button>}</details>)}</>:<>
  {db.local&&<Materials n={n}/>}
  <Rich body={n.text} db={db} open={open}/>{n.details&&<Rich body={n.details} db={db} open={open}/>}

@@ -342,6 +342,26 @@ test('Локальные правки и MCP используют одну тр�
   const editAfter=await post({version:repeat.version,node:{...repeat.nodes.at(-1),title:'Свежая правка'}})
   await assert.rejects(()=>call('brain_write_batch',{...mergeInput,requestId:'stale',expectedEtag:editAfter.version,operations:[{kind:'undoMerge',batch:repeat.batch}]}))
   assert.equal(ws.read(id).nodes.at(-1).title,'Свежая правка')
+  const changed=editAfter.nodes.at(-1)
+  const status=async(key,etag,n,decisionState,supersededBy=[])=>call('brain_write_batch',{boxId:id,requestId:key,reason:'test',expectedEtag:etag,operations:[{kind:'item',id:n.id,revision:n.revision,decisionState,supersededBy,decisionReason:'Отметка для проверки'}]})
+  await assert.rejects(()=>status('self',editAfter.version,changed,'replaced',[changed.id]))
+  await assert.rejects(()=>status('missing',editAfter.version,changed,'replaced',['missing']))
+  const retired=await status('replace',editAfter.version,changed,'replaced',[keep.id])
+  const historyNote=(await call('brain_read',{boxId:id,ids:[changed.id],view:'full'})).entries[0]
+  assert.equal(historyNote.archived,true)
+  assert.equal(historyNote.decisionReason,'Отметка для проверки')
+  assert.deepEqual(historyNote.supersededBy,[keep.id])
+  assert.deepEqual(historyNote.related,changed.links)
+  assert(!(await call('brain_recent',{boxId:id})).entries.some(x=>x.id===changed.id))
+  assert((await call('brain_read',{boxId:id,decisionState:'replaced'})).entries.some(x=>x.id===changed.id))
+  const later=await status('defer',retired.etag,historyNote,'deferred')
+  const delayed=ws.read(id).nodes.at(-1)
+  assert.equal(delayed.archived,true)
+  assert.equal(delayed.decisionState,'deferred')
+  await status('back',later.etag,delayed,'current')
+  assert.equal(ws.read(id).nodes.at(-1).archived,false)
+  assert.deepEqual(ws.read(id).nodes.at(-1).supersededBy,[])
+
 
  }finally{server.close()}
  }finally{ws.close();await client.close()}

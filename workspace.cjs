@@ -33,7 +33,7 @@ function materialize(base,delta){
  const by=new Map(cs.map(c=>[c.id,c]))
  const nodes=[...items.values()].map(n=>{
   const [area='',...extraAreas]=n.areaIds.map(id=>{const c=by.get(id);c.memberIds.push(n.id);return c.title})
-  return {...n,area,extraAreas,localPaths:media.paths(n)}
+  return {...n,archived:!!n.archived||n.decisionState!=='current',area,extraAreas,localPaths:media.paths(n)}
  })
  return {nodes,areas:cs.map(c=>c.title),areaInfo:cs,history:delta.history}
 }
@@ -102,6 +102,21 @@ function change(base,delta,ops,actor,result){
    requireTrue(typeof op.archived==='boolean')
    n.archived=op.archived
   }
+  if(op.decisionState!==undefined||op.supersededBy!==undefined||op.decisionReason!==undefined||op.archived===false){
+   const next=op.decisionState??(op.archived===false?'current':n.decisionState)
+   requireTrue(['current','replaced','deferred','cancelled'].includes(next),'Неизвестный статус.')
+   const changed=next!==n.decisionState
+   const reason=op.decisionReason??(changed?'':n.decisionReason??'')
+   requireTrue(typeof reason==='string'&&reason.length<=600,'Причина должна быть короче 600 символов.')
+   const targets=list(op.supersededBy??(next==='replaced'?n.supersededBy:[]))
+   requireTrue(next==='replaced'||!targets.length,'Укажи статус «Заменено» для ссылки на новое решение.')
+   if(next==='replaced'&&(changed||JSON.stringify(targets)!==JSON.stringify(n.supersededBy))){
+    requireTrue(targets.length&&targets.every(k=>k!==id),'Укажи новое решение.')
+    n.validateReplacement=true
+   }
+   if(changed)n.archived=next!=='current'
+   n.decisionState=next;n.supersededBy=targets;n.decisionReason=reason.trim()
+  }
   if(actor==='manual'){
    if(op.folders!==undefined)n.folders=list(op.folders).map(media.folderPath)
    if(op.pictures!==undefined)n.pictures=op.pictures
@@ -119,6 +134,10 @@ function change(base,delta,ops,actor,result){
   storeNode(old,n)
  }
  for(const n of items.values()){
+  if(n.validateReplacement){
+   requireTrue(n.supersededBy.every(k=>items.get(k)?.decisionState==='current'&&!items.get(k)?.archived),'Новое решение должно быть актуальным.')
+   delete n.validateReplacement
+  }
   requireTrue(n.areaIds.every(a=>areas.has(a)),'Область не найдена в памяти.')
   requireTrue(n.links.every(k=>k!==n.id&&items.has(k)),'Проверь ссылки на знания в памяти.')
  }

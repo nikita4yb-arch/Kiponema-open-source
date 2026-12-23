@@ -38,7 +38,7 @@ function stamp(ms,dateOnly){
  return dateOnly?[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'):d.toISOString()
 }
 function metadata(n){
- return {archived:!!n.archived,decisionState:n.decisionState,createdAt:stamp(n.created,n.createdDateOnly),
+ return {archived:!!n.archived,decisionState:n.decisionState,decisionReason:n.decisionReason||undefined,supersededBy:n.supersededBy,createdAt:stamp(n.created,n.createdDateOnly),
   updatedAt:stamp(n.updated,n.dateOnly),timePrecision:n.updated==null?'unknown':n.dateOnly?'day':'millisecond'}
 }
 function brief(n){
@@ -91,9 +91,9 @@ tool('brain_read','Search local knowledge and areas. Hybrid combines exact words
   if(a.ids&&!a.ids.includes(n.id)||a.space&&n.space!==a.space||a.tags?.some(t=>!n.tags?.includes(t)))return
   if(item){
    if(a.kind==='clusters'||a.memberItemId||groups.size&&!n.areaIds.some(i=>groups.has(i)))return
-   if(!a.ids&&a.archive!=='all'&&!!n.archived!==(a.archive==='only'))return
+   if(!a.ids&&a.archive==='only'&&!n.archived||!a.ids&&a.archive==='active'&&a.decisionState==='current'&&n.archived)return
    if(!a.ids&&a.decisionState!=='all'&&a.decisionState!==n.decisionState&&!(n.archived&&a.archive!=='active'&&a.decisionState==='current'))return
-  }else if(a.archive==='only'||a.kind==='items'||a.memberItemId&&!n.memberIds.includes(a.memberItemId)||groups.size&&!groups.has(n.id))return
+  }else if(!['current','all'].includes(a.decisionState)||a.archive==='only'||a.kind==='items'||a.memberItemId&&!n.memberIds.includes(a.memberItemId)||groups.size&&!groups.has(n.id))return
   if(words.length){
    const hay=lower([n.title,n.text,n.details,n.coreIdea,n.space,...(n.tags||[])].join(' '))
    const exact=words.every(w=>hay.includes(w))&&(a.searchMode!=='semantic'||semantic.mode!=='hybrid')
@@ -129,14 +129,15 @@ tool('brain_history','Read local changes since import.',{boxId,...page,itemId:id
  return {etag:db.version,entries:rows.slice(a.offset,end),nextOffset:end<rows.length?end:null}
 })
 const core={id,create:z.boolean().default(false),revision:z.number().int().positive().optional(),title:str.optional()}
-const item=z.object({...core,kind:z.literal('item'),archived:z.boolean().optional(),summary:str.optional(),details:str.optional(),tags:z.array(str).optional(),
+const item=z.object({...core,kind:z.literal('item'),archived:z.boolean().optional(),decisionState:z.enum(['current','replaced','deferred','cancelled']).optional(),
+ decisionReason:str.max(600).optional(),supersededBy:z.array(id).optional(),summary:str.optional(),details:str.optional(),tags:z.array(str).optional(),
  areaIds:z.array(id).optional(),related:z.array(id).optional(),sourceLabel:str.optional(),sourcePath:str.optional(),
  confidence:str.optional(),space:str.optional(),type:str.optional()}).strict()
 const area=z.object({...core,kind:z.literal('area'),coreIdea:str.optional(),parentIds:z.array(id).optional(),
  relatedClusterIds:z.array(id).optional(),icon:str.optional()}).strict()
 const mergeOp=z.object({kind:z.literal('merge'),keep:id,other:id,keepRevision:z.number().int().positive(),otherRevision:z.number().int().positive()}).strict()
 const undoOp=z.object({kind:z.literal('undoMerge'),batch:str.uuid()}).strict()
-tool('brain_write_batch','Atomic local edits. Only for an owner-selected pair, send a standalone merge with keep, other, keepRevision and otherRevision. Archives original. Undo via standalone undoMerge and batch from receipt. For create supply a fresh stable id, create=true, title and areaIds for items. For update supply id and revision. Omitted fields are preserved. Use icon from brain_icons for areas. Reuse requestId only for exact retries.',{
+tool('brain_write_batch','Atomic local edits. Use decisionState=replaced with supersededBy=[activeId], deferred, or cancelled plus decisionReason to retire a decision. Set current to restore. Only for an owner-selected pair, send a standalone merge with keep, other, keepRevision and otherRevision. Archives original. Undo via standalone undoMerge and batch from receipt. For create supply a fresh stable id, create=true, title and areaIds for items. For update supply id and revision. Omitted fields are preserved. Use icon from brain_icons for areas. Reuse requestId only for exact retries.',{
  boxId,requestId:str.min(1).max(180),reason:str.trim().min(1),expectedEtag:str.min(1),operations:z.array(z.union([item,area,mergeOp,undoOp])).min(1).max(500)
 },a=>{
  if(Buffer.byteLength(JSON.stringify(a))>2097152)throw Error('Пакет превышает 2 МиБ.')
