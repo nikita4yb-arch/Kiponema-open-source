@@ -1,0 +1,352 @@
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const os=require('node:os'),fs=require('node:fs'),path=require('node:path')
+const {Client}=require('@modelcontextprotocol/sdk/client/index.js')
+const {StdioClientTransport}=require('@modelcontextprotocol/sdk/client/stdio.js')
+process.env.KIPONEMA_COMMUNITY_VAULT=fs.mkdtempSync(path.join(os.tmpdir(),'kiponema-test-'))
+const {read,update,file}=require('./store.cjs')
+test('Локальные заметки, внешние правки, ссылки и MCP',async()=>{
+ let db=read()
+ assert.equal(db.nodes.length,0)
+ for(const title of ['Архитектура','Граф знаний']){
+  db=update({version:db.version,node:{title,area:'Дизайн',text:'Тест'}})
+ }
+ const node={title:'Мой тест',text:'Тест [[Архитектура]]',area:'Дизайн'}
+ const after=update({version:db.version,node})
+ const saved=after.nodes.find(n=>n.title===node.title)
+ assert.equal(saved.links.length,1)
+ const md=path.join(file,saved.key)
+ fs.appendFileSync(md,'\nИз Obsidian')
+ assert.throws(()=>update({version:after.version,node:saved}))
+ const edited=read()
+ const rewritten=update({version:edited.version,node:{...saved,text:'Янтарный рассвет'}})
+ assert.match(rewritten.history[0].before.text,/Из Obsidian/)
+ const client=new Client({name:'test',version:'1'})
+ try{
+ await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve('bridge.cjs')],env:{KIPONEMA_COMMUNITY_VAULT:file}}))
+ assert.deepEqual((await client.listTools()).tools.map(x=>x.name),['search_notes'])
+ const res=await client.callTool({name:'search_notes',arguments:{query:'рассвет'}})
+ assert.equal(JSON.parse(res.content[0].text)[0].title,node.title)
+ }finally{await client.close()}
+ const last=update({version:rewritten.version,node:saved,remove:true})
+ assert.equal(last.nodes.length,2)
+ assert.equal(last.history.length,2)
+})
+test('Ссылки с подписями обновляют граф и сохраняют старую версию',()=>{
+ const db=read()
+ const from=db.nodes.find(n=>n.title==='Архитектура')
+ const to=db.nodes.find(n=>n.title==='Граф знаний')
+ assert.ok(!from.links.includes(to.id))
+ const changed=update({version:db.version,node:{...from,text:from.text+'\n\n[['+to.key.slice(0,-3)+'|проект]]'}})
+ const written=changed.nodes.find(n=>n.id===from.id)
+ assert.ok(written.links.includes(to.id))
+ assert.equal(changed.history[0].before.text,from.text)
+ assert.equal(written.revision,from.revision+1)
+ assert.equal(written.area,from.area)
+ assert.deepEqual(written.tags,from.tags)
+ assert.equal(changed.nodes.filter(x=>x.links.includes(to.id)).length,db.nodes.filter(x=>x.links.includes(to.id)).length+1)
+})
+test('Снимок Gateway сохраняет направления, несколько областей и иерархию',()=>{
+ const {project}=require('./owner.cjs')
+ const box={id:'memory-'+'0'.repeat(64),available:true,name:'Тест'}
+ const src={box,etag:'one',clusters:[
+  {id:'cluster:a',title:'Раздел',memberIds:['a','b'],parentIds:[],relatedClusterIds:['cluster:b']},
+  {id:'cluster:b',title:'Раздел',memberIds:['b'],parentIds:['cluster:a'],relatedClusterIds:[]}
+ ],items:['a','b'].map(id=>({id,title:id,summary:'[[не ссылка]]',details:['1','2'],updatedAt:'2026-01-01',related:id==='a'?['b']:[]}))}
+ const result=project(src)
+ assert.deepEqual(result.nodes.map(n=>n.links),[['b'],[]])
+ assert.equal(result.nodes[1].details,'1\n\n2')
+ assert.deepEqual(result.nodes[1].extraAreas,[result.areas[1]])
+ assert.notEqual(...result.areas)
+ assert.deepEqual(result.areaInfo,src.clusters)
+ assert.throws(()=>project({...src,box:{...box,locked:true}}))
+ assert.throws(()=>project({...src,items:src.items.slice(0,1)}))
+ assert.throws(()=>project({...src,clusters:src.clusters.slice(0,1)}))
+ const historic={...src.items[0],updatedAt:'18.07.2026',decisionState:'replaced',supersededBy:['b']}
+ const item=project({...src,items:[historic,src.items[1]]}).nodes[0]
+ assert.equal(new Date(item.updated).getMonth(),6)
+ assert.deepEqual(item.supersededBy,['b'])
+ assert.throws(()=>project({...src,items:[{...historic,supersededBy:['missing']},src.items[1]]}))
+ assert.throws(()=>project({...src,clusters:[{...src.clusters[0],members:[]},src.clusters[1]]}))
+})
+test('Обзор областей показывает общие знания, пустые области и записи без области',()=>{
+ const out=path.join(os.tmpdir(),'kiponema-layout-'+require('node:crypto').randomUUID()+'.cjs')
+ require('esbuild').buildSync({bundle:true,platform:'node',outfile:out,stdin:{resolveDir:__dirname,loader:'jsx',contents:`
+  import React from 'react'
+  import {renderToStaticMarkup} from 'react-dom/server'
+  import {indexOf,arrange,labelsFor} from './ui/graph'
+  import {Overview,topology,place} from './ui/overview'
+  import {treeLayout} from './ui/tree'
+  export function render(db){
+   const idx=indexOf(db)
+   const {points,pairs}=topology(idx)
+   return {html:renderToStaticMarkup(<Overview idx={idx}/>),links:pairs,groups:idx.groups,
+    layout:(...args)=>treeLayout(idx,...args),network:(...args)=>place(points,...args)}
+  }
+  export function detail(db,w,h){
+   const idx=indexOf(db)
+   const {pts,hubs,linkCount}=arrange(idx,db.areas[0],null,w,h)
+   return {pts,hubs,linkCount,labels:labelsFor(pts,hubs,w,h,22,null,false)}
+  }
+ `}})
+ try{
+  const areas=Array.from({length:43},(_,i)=>'Область '+(i+1))
+  const areaInfo=areas.map((a,i)=>({id:'c'+i,parentIds:i===1?['c0']:[],relatedClusterIds:i===2?['c0']:[]}))
+  const nodes=[{id:'a',area:areas[0],extraAreas:[areas[1]],links:['b']},{id:'b',area:areas[2],links:[]},{id:'c',area:'',links:[]}]
+  const {render,detail}=require(out)
+  const {html,links,groups,layout,network}=render({areas,areaInfo,nodes})
+  assert.equal(groups.length,44)
+  assert.equal((html.match(/class="twig /g)||[]).length,44)
+  const flat=render({areas,areaInfo:areaInfo.map(a=>({...a,parentIds:[]})),nodes})
+  assert.equal((flat.html.match(/class="topicNode /g)||[]).length,44)
+  const closed=new Set([areas[0]])
+  assert.equal(layout(closed,'',900,1).visible.length,43)
+  assert(layout(closed,areas[1],900,1).visible.some(g=>g.a===areas[1]))
+  for(const width of [360,900,1280,1600])for(const scale of [.85,1,1.45]){
+   const t=layout(new Set(),'',width,scale)
+   assert.equal(t.visible.length,44)
+   for(const a of t.visible)for(const b of t.visible)if(a!==b)
+    assert(Math.abs(a.x-b.x)>=t.cell+12||Math.abs(a.y-b.y)>=65*scale)
+   const cols=Math.max(1,Math.floor(width/(202*scale)))
+   const net=network(cols,width,Math.round(174*scale))
+   assert.equal(net.size,44)
+   for(const a of net.values())for(const b of net.values())if(a!==b)
+    assert(Math.abs(a.x-b.x)>=width/cols-1||Math.abs(a.y-b.y)>=148*scale)
+  }
+  const dense=Array.from({length:95},(_,i)=>({id:String(i),title:'Длинное название записи '+i,area:areas[0],links:[1,2,3].map(n=>String((i+n)%95))}))
+  const {pts,labels,linkCount}=detail({areas,areaInfo,nodes:dense},1250,745)
+  assert.equal(pts.length,95)
+  assert.equal(linkCount,285)
+  assert(labels.length>=5&&labels.length<=22)
+  for(const a of labels)for(const b of labels)if(a!==b)
+   assert(Math.abs(a.x-b.x)>=(a.width+b.width)/2||Math.abs(a.y-b.y)>=24)
+  assert.match(html,/Без области/)
+  assert.match(html,/Область 43/)
+  assert.equal(links.length,2)
+  assert.equal(links.filter(p=>p.direct&&p.knowledge).length,1)
+ }finally{fs.unlinkSync(out)}
+})
+test('Статические файлы отдаются из кэша с проверкой по mtime и размеру',async()=>{
+ const server=await require('./server.cjs').start(0,{enabled:()=>false,readOwner:()=>({}),updateOwner:()=>({})})
+ try{
+  const origin='http://127.0.0.1:'+server.address().port
+  const temp=path.join(__dirname,'garden','test-static-'+require('node:crypto').randomUUID()+'.css')
+  const name='/'+path.basename(temp)
+  fs.writeFileSync(temp,'body{color:red}')
+  try{
+   const first=await fetch(origin+name)
+   assert.equal(first.status,200)
+   const etag=first.headers.get('ETag')
+   assert.equal(await first.text(),'body{color:red}')
+   const second=await fetch(origin+name,{headers:{'If-None-Match':etag}})
+   assert.equal(second.status,304)
+   fs.writeFileSync(temp,'body{color:blue !important}')
+   const third=await fetch(origin+name,{headers:{'If-None-Match':etag}})
+   assert.equal(third.status,200)
+   assert.notEqual(third.headers.get('ETag'),etag)
+   assert.equal(await third.text(),'body{color:blue !important}')
+  }finally{fs.unlinkSync(temp)}
+  const gone=await fetch(origin+name)
+  assert.ok(gone.status>=400)
+ }finally{server.close()}
+})
+test('Запуск из ярлыка ждёт сервер, открывает браузер и не создаёт вторую службу',async()=>{
+ const {launch}=require('./launcher/browser.cjs')
+ const http=require('node:http')
+ const {EventEmitter,once}=require('node:events')
+ const app=new EventEmitter()
+ let stopped=0,created=0,menu,port=0,instance
+ const opened=[]
+ const runtime={
+  app:Object.assign(app,{quit(){stopped++}}),
+  Menu:{buildFromTemplate:items=>items},
+  Tray:class extends EventEmitter{
+   constructor(icon){super();assert(fs.existsSync(icon));created++}
+   setToolTip(){}
+   setContextMenu(items){menu=items}
+   destroy(){created--}
+  },
+  shell:{async openExternal(url){assert(instance.listening);opened.push(url)}}
+ }
+ const service={
+  origin:'http://127.0.0.1',homePath:require('./server.cjs').homePath,
+  async start(){
+   const server=http.createServer((req,res)=>res.end(req.url==='/health'?'kiponema-community-v1':''))
+   server.listen(port,'127.0.0.1')
+   await once(server,'listening')
+   instance=server;port=server.address().port
+   return server
+  }
+ }
+ try{
+  await launch(runtime,service)
+  service.origin+=':'+port
+  await launch(runtime,service)
+  assert.equal(stopped,1)
+  assert.equal(created,1)
+  assert.equal(opened.length,2)
+  assert.equal(opened[1],service.origin+'/')
+  await menu[0].click()
+  assert.equal(opened.length,3)
+  menu[2].click()
+  assert.equal(stopped,2)
+ }finally{app.emit('before-quit');instance?.close()}
+ assert.equal(created,0)
+})
+test('Локальные правки и MCP используют одну транзакционную базу, без изменения снимка',async()=>{
+ const {createWorkspace}=require('./workspace.cjs')
+ const {project,inspect}=require('./owner.cjs')
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'kiponema-db-'))
+ const root=path.join(home,'KiponemaCommunity');fs.mkdirSync(root)
+ const id='memory-'+'a'.repeat(64),box={id,name:'Тест',available:true}
+ const snap={box,boxes:[box],defaultBoxId:id,etag:'initial',clusters:[{id:'cluster:x',title:'Книги',parentIds:[],relatedClusterIds:[],memberIds:['a'],revision:1,coreIdea:''}],
+ items:[{id:'a',title:'Архив',summary:'Исходный текст',details:[],related:[],tags:[],revision:1,updatedAt:'2026-01-01'}]}
+ const f=path.join(root,id+'.snapshot')
+ fs.writeFileSync(f,JSON.stringify(snap))
+ const index=inspect(root),raw=JSON.stringify(index)
+ fs.writeFileSync(path.join(root,'owner-index.json'),raw)
+ const base=()=>({...project(snap),boxes:index.boxes.map(b=>({...b,ready:true})),version:require('crypto').createHash('sha256').update(raw).digest('hex')+id})
+ const create=()=>createWorkspace(path.join(root,'local.sqlite'),base)
+ let ws=create(),client=new Client({name:'test',version:'1'})
+ try{
+ const d=ws.read(id)
+ assert.throws(()=>ws.apply(id,{version:d.version,createBox:'Идеи'}),/единая память/)
+ const a=ws.apply(id,{version:d.version,areaEdit:{index:1,title:'Курс',icon:'BookOpen',parentIds:['cluster:x']}})
+ const area=a.areaInfo[1]
+ assert.equal(area.iconMode,'manual')
+ assert.throws(()=>ws.apply(id,{version:d.version,node:d.nodes[0]}))
+ assert.throws(()=>ws.apply(id,{version:a.version,areaEdit:{index:0,title:'Цикл',parentIds:[area.id]}}))
+ const c=ws.apply(id,{version:a.version,node:{title:'Экзамен',text:'Текст [[a|Архив]]',area:'Курс',extraAreas:['Книги'],tags:['тег']}})
+ assert.deepEqual(c.nodes[1].links,['a'])
+ const moved=ws.apply(id,{version:c.version,node:{...c.nodes[1],area:'Книги',extraAreas:[],text:'Новый текст'}})
+ assert.deepEqual(moved.nodes[1].links,[])
+ const saved=ws.apply(id,{version:moved.version,node:{...moved.nodes[0],links:[moved.nodes[1].id]}})
+ const renamed=ws.apply(id,{version:saved.version,areaEdit:{index:0,title:'Библиотека',relatedClusterIds:[area.id]}})
+ ws.close();ws=create()
+ assert.equal(ws.read(id).nodes[0].area,'Библиотека')
+ assert.equal(ws.read(id).areaInfo[0].memberIds.length,2)
+ assert.deepEqual(ws.read(id).nodes[0].links,[c.nodes[1].id])
+ assert.throws(()=>ws.read('memory-'+'b'.repeat(64)))
+ await client.connect(new StdioClientTransport({command:process.execPath,args:[path.resolve('garden.cjs')],env:{LOCALAPPDATA:home,KIPONEMA_COMMUNITY_VAULT:''}}))
+ const call=async(name,args)=>{const res=await client.callTool({name,arguments:args});if(res.isError)throw Error(res.content[0].text);return JSON.parse(res.content[0].text)}
+ assert.equal((await call('brain_boxes_list',{})).boxes.length,1)
+ const full=await call('brain_read',{boxId:id,kind:'items',view:'full'})
+ assert.equal(full.entries.length,2)
+ assert.equal(full.etag,renamed.version)
+ assert((await call('brain_icons',{boxId:id,query:'сервер'})).names.includes('Server'))
+ const req={boxId:id,requestId:'new-note',reason:'Проверка',expectedEtag:full.etag,operations:[
+  {kind:'item',id:'n2',create:true,title:'Запись',summary:'Текст',areaIds:['cluster:new'],related:['a']},
+  {kind:'area',id:'cluster:new',create:true,title:'Письма',icon:'Mail'}]}
+ const receipt=await call('brain_write_batch',req)
+ assert.equal(receipt.status,'applied')
+ assert.deepEqual(await call('brain_write_batch',req),receipt)
+ await assert.rejects(()=>call('brain_write_batch',{...req,requestId:'other'}))
+ await assert.rejects(()=>call('brain_write_batch',{...req,requestId:'manual',expectedEtag:receipt.etag,operations:[{kind:'area',id:area.id,revision:1,icon:'House'}]}))
+ assert.equal(ws.read(id).areaInfo[2].icon,'Mail')
+ assert.equal(ws.read(id).nodes.length,3)
+ assert.equal(ws.read(id).version,receipt.etag)
+ const after=ws.apply(id,{version:receipt.etag,node:ws.read(id).nodes[1],remove:true})
+ assert.deepEqual(after.nodes[0].links,[])
+ assert.equal(after.history[0].before.id,'a')
+ assert.equal(fs.readFileSync(f,'utf8'),JSON.stringify(snap))
+ const server=await require('./server.cjs').start(0,{enabled:()=>true,readOwner:ws.read,updateOwner:ws.apply})
+ try{
+  const origin='http://127.0.0.1:'+server.address().port
+  const url=origin+'/api/map?box='+id
+  const headers={'Content-Type':'application/json',Origin:origin}
+  const input={method:'POST',headers,body:JSON.stringify({createBox:'Новый',version:after.version})}
+  const route=origin+'/api/map'
+  const bookmark=await fetch(origin+'/?box='+id,{redirect:'manual'})
+  assert.equal(bookmark.headers.get('location'),'/')
+  assert.equal((await fetch(origin+'/')).status,200)
+  assert.equal((await fetch(route,input)).status,400)
+  assert.equal((await fetch(url,input)).status,400)
+  assert.equal((await fetch(route+'?box=unknown',input)).status,404)
+  assert.equal((await fetch(url,{...input,headers:{...headers,Origin:'https://example.org'}})).status,403)
+  const memory=await (await fetch(route)).json()
+  assert.equal(memory.readOnly,false)
+  assert.equal(memory.preferenceKey,id)
+  for(const k of ['boxes','boxId','boxName'])assert.equal(k in memory,false)
+  assert.equal(memory.config.mcpServers['kiponema-local'].args.length,1)
+  const post=async payload=>(await fetch(route,{method:'POST',headers,body:JSON.stringify(payload)})).json()
+  const area=await post({version:memory.version,areaEdit:{title:'Наука',index:memory.areas.length,icon:'Microscope'}})
+  const first=await post({version:area.version,node:{title:'Статья',text:'Первая',area:'Наука'}})
+  const article=first.nodes.at(-1)
+  const next=await post({version:first.version,node:{title:'Обзор',text:'Итог',area:'Наука',links:[article.id]}})
+  assert.deepEqual(next.nodes.at(-1).links,[article.id])
+  assert.equal((await fetch(route,{method:'POST',headers,body:JSON.stringify({version:first.version,node:article})})).status,400)
+  const edited=await post({version:next.version,node:{...article,text:'После правки'}})
+  assert.equal(edited.nodes.find(n=>n.id===article.id).text,'После правки')
+  const remote=await call('brain_read',{boxId:id,kind:'items',view:'full',ids:[article.id]})
+  assert.equal(remote.entries[0].summary,'После правки')
+  assert.equal(edited.areaInfo.at(-1).icon,'Microscope')
+ }finally{server.close()}
+ }finally{ws.close();await client.close()}
+})
+test('Тема применяется до первой отрисовки карты и справочных страниц',()=>{
+ const vm=require('node:vm')
+ const asset=name=>fs.readFileSync(path.join(__dirname,'garden',name),'utf8')
+ const script=new vm.Script(asset('theme.js'))
+ for(const name of ['app.html','guide.html','vault.html']){
+  const html=asset(name)
+  assert.match(html,/<script src="\/theme.js"><\/script>.*theme.css/s)
+  assert.ok(html.indexOf('/theme.js')<html.indexOf('rel="stylesheet"'))
+ }
+ for(const [stored,legacy,expected] of [
+  ['"dark"','light','dark'],['"light"','dark','light'],['"soft"',null,'dark'],
+  ['"vivid"',null,'light'],[null,'soft','dark'],['invalid','dark','dark'],[null,null,'light']
+ ]){
+  const document={documentElement:{dataset:{}}}
+  script.runInNewContext({document,localStorage:{getItem:key=>key==='kip-theme'?stored:legacy}})
+  assert.equal(document.documentElement.dataset.theme,expected)
+ }
+})
+test('WebAssembly размещает все узлы и сохраняет направленные связи',()=>{
+ const out=path.join(os.tmpdir(),'kiponema-wasm-'+require('node:crypto').randomUUID()+'.cjs')
+ require('esbuild').buildSync({entryPoints:['ui/graph.jsx'],bundle:true,platform:'node',outfile:out})
+ try{
+  const {installLayout,indexOf,arrange}=require(out)
+  const instance=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('garden/layout.wasm')))
+  let called=0
+  installLayout({...instance.exports,layout(...args){called++;instance.exports.layout(...args)}})
+  const areas=Array.from({length:27},(_,i)=>'Group '+i)
+  const nodes=Array.from({length:405},(_,i)=>({id:String(i),title:'Test '+i,area:areas[i%areas.length],links:[String((i+1)%405),String((i+27)%405)]}))
+  const index=indexOf({areas,nodes,areaInfo:[]})
+  for(const [area,focus] of [[null,null],[areas[0],null],[null,'0']]){
+   const {pts,paths,linkCount}=arrange(index,area,focus,1200,680)
+   const ids=new Set(pts.map(p=>p.id))
+   const expected=index.edges.filter(([a,b])=>ids.has(a.id)&&ids.has(b.id)).map(([a,b])=>[a.id,b.id])
+   assert.deepEqual(paths.filter(([a])=>a.n).map(([a,b])=>[a.id,b.id]),expected)
+   assert.equal(linkCount,expected.length)
+   assert.equal(pts.length,focus?5:area?15:405)
+   assert(pts.every(p=>Number.isFinite(p.x+p.y)&&p.x>=0&&p.x<=1200&&p.y>=0&&p.y<=680))
+  }
+  assert.equal(called,3)
+ }finally{fs.unlinkSync(out)}
+})
+test('Kestrel отдаёт WASM и отклоняет запрос с чужого сайта',async()=>{
+ const {start}=require('./server.cjs')
+ const server=await start(0)
+ try{
+  const origin='http://127.0.0.1:'+server.address().port
+  const response=await fetch(origin+'/layout.wasm')
+  assert.equal(response.headers.get('content-type'),'application/wasm')
+  assert(response.headers.get('content-security-policy').includes("'wasm-unsafe-eval'"))
+  assert((await WebAssembly.instantiateStreaming(response)).instance.exports.layout)
+  assert.equal((await fetch(origin+'/api/map',{headers:{Origin:'https://example.org'}})).status,403)
+  assert.equal((await fetch(origin+'/owner-index.json')).status,404)
+  await assert.rejects(()=>start(server.address().port),{code:'EADDRINUSE'})
+ }finally{server.close()}
+})
+
+test('Обновление принимается только из стабильного релиза с готовым ZIP',async()=>{
+ const {newer,latest}=require('./launcher/update.cjs')
+ assert(newer('v0.10.0','0.0.1'))
+ assert(!newer('v0.0.1','0.0.1'))
+ assert(!newer('v1.2.3-beta','0.0.1'))
+ const stub=fields=>async()=>({ok:true,json:async()=>({tag_name:'v999.0.0',assets:[{name:'Kiponema-Windows-x64.zip',state:'uploaded'}],...fields})})
+ assert.equal(await latest(stub({draft:true})),null)
+ assert.equal(await latest(stub({prerelease:true})),null)
+ assert.equal(await latest(stub({tag_name:'v5.0.0/other'})),null)
+ assert.match((await latest(stub({}))).url,/^https:\/\/github\.com\/nikita4yb-arch\/Kiponema-open-source\/releases\/download\/v999\.0\.0\/Kiponema-Windows-x64\.zip$/)
+})
