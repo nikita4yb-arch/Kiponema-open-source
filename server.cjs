@@ -36,11 +36,13 @@ async function action(source,input){
  if(input.action==='duplicates'){
   const draft=input.draft
   const data=draft?{id:draft.id,title:String(draft.title||'').slice(0,500),text:String(draft.text||'').slice(0,2400),details:String(draft.details||'').slice(0,1200)}:null
-  return require('./quality.cjs').duplicates(db,{wait:false,draft:data,includeArchive:!!data,limit:data?3:500})
+  return require('./quality.cjs').duplicates(db,{wait:false,draft:data,includeArchive:false,limit:data?3:500})
  }
  if(input.action==='search'){
-  const result=await require('./semantic.cjs').search(db,String(input.query||''),false)
-  const ids=new Set(db.nodes.filter(n=>!n.archived&&n.decisionState==='current').map(n=>n.id))
+  const scope=input.scope??'active'
+  if(!['active','archive','replaced','cancelled'].includes(scope))throw Error('Неизвестная область поиска.')
+  const ids=new Set(db.nodes.filter(n=>scope==='active'?!n.archived:n.archived&&(scope==='archive'||n.decisionState===scope)).map(n=>n.id))
+  const result=await require('./semantic.cjs').search(db,String(input.query||''),false,ids)
   return {...result,hits:result.hits.filter(h=>ids.has(h.id)).slice(0,24)}
  }
  const n=db.nodes.find(n=>n.id===input.id)

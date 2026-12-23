@@ -34,7 +34,7 @@ const scans=new WeakMap()
 async function duplicates(db,{draft,itemId,clusterId,includeArchive=false,wait=true,limit=10,offset=0}={}){
  if(itemId&&draft)throw Error('Выбери запись или черновик.')
  const target=itemId&&db.nodes.find(n=>n.id===itemId)
- if(itemId&&!target)throw Error('Знание не найдено.')
+ if(itemId&&(!target||!includeArchive&&!active(target)))throw Error('Знание не найдено.')
  if(clusterId&&!db.areaInfo.some(c=>c.id===clusterId))throw Error('Область не найдена.')
  const pool=db.nodes.filter(n=>(active(n)||includeArchive&&n.archived)&&(!clusterId||n.areaIds.includes(clusterId)))
  const cached=!draft&&!target&&!clusterId&&!includeArchive&&scans.get(db)
@@ -76,7 +76,7 @@ async function context(db,{query='',clusterId,limit=8}){
  if(clusterId&&!db.areaInfo.some(c=>c.id===clusterId))throw Error('Область не найдена.')
  const pool=db.nodes.filter(n=>active(n)&&(!clusterId||n.areaIds.includes(clusterId)))
  const words=normalized(query).split(' ').filter(Boolean)
- const {mode,hits}=words.length?await semantic.search(db,query):{mode:'recent',hits:[]}
+ const {mode,hits}=words.length?await semantic.search(db,query,true,new Set(pool.map(n=>n.id))):{mode:'recent',hits:[]}
  const scores=new Map(hits.map(h=>[h.id,h.score]))
  const recent=(a,b)=>(b.updated||0)-(a.updated||0)||a.id.localeCompare(b.id)
  const seeds=pool.map(n=>{

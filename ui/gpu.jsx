@@ -118,7 +118,7 @@ function setup(gl){
   dispose(){for(const b of batches){gl.deleteVertexArray(b.vao);gl.deleteBuffer(b.buffer)}gl.useProgram(null);gl.deleteProgram(program)}
  }
 }
-export function GPU({fallback,...props}){
+export function GPU({fallback,panRef,...props}){
  const ref=useRef(),engine=useRef(),latest=useRef(props)
  const [failed,fail]=useState(()=>typeof location!=='undefined'&&new URLSearchParams(location.search).get('renderer')==='svg')
  useLayoutEffect(()=>{
@@ -135,7 +135,15 @@ export function GPU({fallback,...props}){
   }catch(e){console.warn(e);fail(true)}
   return ()=>{observer.disconnect();canvas.removeEventListener('webglcontextlost',lost);engine.current?.dispose();engine.current=null}
  },[failed])
- useLayoutEffect(()=>{latest.current=props;engine.current?.draw(props)})
+ useLayoutEffect(()=>{
+  if(!panRef)return
+  panRef.current=cam=>engine.current?.draw({...latest.current,cam})
+  return ()=>{panRef.current=null}
+ },[panRef])
+ useLayoutEffect(()=>{
+  latest.current=props
+  engine.current?.draw(props)
+ },[props.width,props.height,props.scene,props.cam,failed])
  return failed?fallback():<canvas ref={ref} className="gpu" aria-hidden="true" style={{width:props.width,height:props.height}}/>
 }
 export function graphScene(layout,lines,hover,edge,active,linking,aim){
@@ -143,11 +151,22 @@ export function graphScene(layout,lines,hover,edge,active,linking,aim){
   const dense=layout.paths.length>100,atlas=layout.hubs.length>8
   if(lines)for(const [p,q] of layout.paths){
    const cross=p.c!==q.c,lit=hover===p.id||hover===q.id||edge?.a===p.id&&edge?.b===q.id
-   curve(p,q,cross?'var(--cross-edge,#7e9281)':p.c,lit?2.5:atlas?1:cross?1.5:1.2,lit?.96:(hover||edge) ? .045:atlas?(p.hub===q.hub?.24:.028):dense?.19:cross?.43:.36,!p.n,dense?.045:.095)
+   const faded=hover||edge
+   const normal=faded ? .045 : atlas ? (p.hub===q.hub ? .24 : .028) : dense ? .19 : cross ? .43 : .36
+   const past=faded ? .025 : atlas&&p.hub!==q.hub ? .012 : dense ? .055 : .15
+   const opacity=lit ? .96 : p.past||q.past ? past : normal
+   curve(p,q,cross?'var(--cross-edge,#7e9281)':p.c,lit?2.5:atlas?1:cross?1.5:1.2,opacity,!p.n,dense?.045:.095)
   }
   for(const p of layout.pts){
    const alpha=!linking&&hover&&!active.has(p.id)?.28:1
    const r=p.r*(hover===p.id?1.16:1)
+   if(p.past){
+    const opacity=hover===p.id?1:alpha*.72
+    disk(p,r+.65,p.c,opacity)
+    disk(p,Math.max(1,r-1),'var(--paper)',alpha)
+    if(p.n.decisionState==='cancelled')disk(p,r*.5,p.c,opacity*.8)
+    continue
+   }
    if(active.has(p.id)||p.i<4)disk(p,r+12,p.c,active.has(p.id)?.46:.22*alpha,true)
    if(aim.has(p.id))disk(p,r+4,'var(--green)',1)
    disk(p,r+1.1,'var(--paper)',alpha)

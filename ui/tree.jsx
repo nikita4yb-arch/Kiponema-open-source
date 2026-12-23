@@ -54,7 +54,7 @@ export function treeLayout(idx,hidden,query,width,scale){
  }
  return {visible,width:Math.ceil(col*depth+cell+32),height:Math.ceil(row*gap+20),cell}
 }
-export function Tree({idx,width,scale,query,setArea,active,H,hidden,toggle}){
+export function Tree({idx,width,scale,query,setArea,active,intent,hidden,toggle}){
  const {visible,width:w,height,cell}=useMemo(()=>treeLayout(idx,hidden,query,width,scale),[idx,hidden,query,width,scale])
  const chosen=visible.find(g=>g.a===active)
  const line=new Set(chosen?[chosen,...chosen.children]:[])
@@ -75,7 +75,7 @@ export function Tree({idx,width,scale,query,setArea,active,H,hidden,toggle}){
  </svg>}/>
  {visible.map((g,i)=>{
   const label=g.a||'Без области',parent=g.children.length>0
-  return <div key={g.a} className={'twig '+(g.depth===0?'trunk ':'')+(chosen&&!line.has(g)?'mutedTwig':'')} style={{left:g.x,top:g.y,width:cell,'--ink':g.color,'--delay':Math.min(12,i)*16+'ms'}} onMouseEnter={()=>H(g.a)} onMouseLeave={()=>H(null)} onFocus={()=>H(g.a)} onBlur={()=>H(null)}>
+  return <div key={g.a} className={'twig '+(g.depth===0?'trunk ':'')+(chosen&&!line.has(g)?'mutedTwig':'')} style={{left:g.x,top:g.y,width:cell,'--ink':g.color,'--delay':Math.min(12,i)*16+'ms'}} onPointerMove={e=>intent.track(g.a,e)} onPointerLeave={intent.clear} onFocus={e=>{if(e.target.matches(':focus-visible'))intent.show(g.a)}} onBlur={intent.clear}>
    <button title={label+' · '+count(g.items.length)} className="twigLabel" onClick={()=>motion(()=>setArea(g.a))}><i><Mark a={g.a}/></i><span>{label}</span><small>{g.items.length}</small></button>
    {parent&&!query.trim()&&<button title={g.open?'Свернуть ветку':'Развернуть ветку'} aria-expanded={!!g.open} onClick={()=>motion(()=>toggle(g.a))} className="twigSwitch">{g.open?<Minus/>:<Plus/>}</button>}
   </div>

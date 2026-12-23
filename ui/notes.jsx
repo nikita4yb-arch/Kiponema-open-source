@@ -1,6 +1,6 @@
 import {DraftMatches} from './review'
 import {Materials} from './materials'
-import {Archive,ArchiveRestore} from 'lucide-react'
+import {ArchiveRestore} from 'lucide-react'
 import {Choices} from './local'
 import {motion} from './motion'
 import {Bold,Italic,Heading2,List,Quote,Code,Highlighter,ArrowDownUp} from 'lucide-react'
@@ -10,7 +10,7 @@ import remarkGfm from 'remark-gfm'
 import {ArrowLeft,ArrowRight,History,Star,Trash2,Link2,ChevronRight,ChevronLeft,FileText,Network,Focus,PenLine,ArrowUpRight,X,Check,ArrowDownLeft,Plus,Eye,Braces,CalendarDays,Copy} from 'lucide-react'
 import {hue,Mark} from './graph'
 export const date=(ms,day=false)=>ms==null?'Без даты':new Date(ms).toLocaleString('ru',{day:'numeric',month:'short',year:'numeric',...(!day&&{hour:'2-digit',minute:'2-digit',second:'2-digit'})})+(day?' · время неизвестно':'')
-const stateLabel={replaced:'Заменено',deferred:'Отложено',cancelled:'Отменено'}
+const stateLabel={replaced:'Заменено',cancelled:'Отменено'}
 export function Entries({items,open,idx,starred=[]}){
  return <div className="entries">{items.map(n=><button key={n.id} onClick={()=>open(n.id)}><span className="fileIcon" style={{color:hue(n.area)}}><FileText/></span><span><b>{n.title}</b><small>{stateLabel[n.decisionState]&&stateLabel[n.decisionState]+' · '}{n.area||'Без области'} · {date(n.updated,n.dateOnly)}</small></span>{starred.includes(n.id)&&<Star className="star"/>}<small><Link2/>{idx.degree.get(n.id)}</small><ChevronRight/></button>)}{!items.length&&<p className="zero">Здесь пока нет знаний.</p>}</div>
 }
@@ -37,17 +37,17 @@ function Rich({body,db,open}){
  return <div className="rich"><Markdown remarkPlugins={[remarkGfm]} components={{a:({href,children})=>href?.startsWith('#note-')?<button className="inlineLink" onPointerEnter={e=>preview(href.slice(6),e)} onPointerLeave={hide} onFocus={e=>preview(href.slice(6),e)} onBlur={hide} onClick={()=>{hide();open(href.slice(6))}}>{children}</button>:<span title={href}>{children} {href&&<code>{href}</code>}</span>,img:({alt})=><i>{alt}</i>}}>{source}</Markdown>{hover&&<div className="peek" style={{left:hover.x,top:hover.y}}><small>{hover.n.area}</small><b>{hover.n.title}</b><p>{hover.n.text.replace(/\[\[([^\]]+)\]\]/g,'$1').slice(0,155)}</p></div>}</div>
 }
 function Decision({n,db,archive}){
- const [state,S]=useState(n.decisionState==='current'?'deferred':n.decisionState)
+ const [state,S]=useState(n.decisionState||'current')
  const [reason,R]=useState(n.decisionReason||''),[next,N]=useState(n.supersededBy?.[0]||''),[q,Q]=useState('')
  const options=db.nodes.filter(m=>m.id!==n.id&&!m.archived&&m.decisionState==='current'&&m.title.toLowerCase().includes(q.toLowerCase()))
- return <details className="decisionEdit"><summary>Изменить актуальность</summary>
+ return <details className="decisionEdit"><summary>{stateLabel[n.decisionState]||'Актуально'} · Изменить статус</summary>
  <div><select aria-label="Статус" value={state} onChange={e=>S(e.target.value)}>
- <option value="deferred">Отложено</option><option value="replaced">Заменено новым решением</option><option value="cancelled">Отменено</option><option value="current">Актуально</option></select>
+ <option value="current">Актуально</option><option value="replaced">Заменено</option><option value="cancelled">Отменено</option></select>
  {state==='replaced'&&<><input placeholder="Найти новое решение" value={q} onChange={e=>{Q(e.target.value);N('')}}/>
  <select aria-label="Новое решение" value={next} onChange={e=>N(e.target.value)}><option value="">Выбери новое решение</option>
  {options.map(m=><option key={m.id} value={m.id}>{m.title}</option>)}</select></>}
  {state!=='current'&&<input value={reason} maxLength={600} placeholder="Почему это больше не актуально?" onChange={e=>R(e.target.value)}/>}
- <small>{state==='current'?'Запись вернётся в общий поиск.':'Запись останется в архиве. ИИ пропустит её при обычном поиске.'}</small>
+ <small>{state==='current'?'Запись доступна в общем поиске.':'Запись останется в архиве. ИИ пропустит её при обычном поиске.'}</small>
  <button className="primary" disabled={state==='replaced'&&!next} onClick={()=>archive(n,{decisionState:state,decisionReason:state==='current'?'':reason,supersededBy:state==='replaced'?[next]:[],archived:state!=='current'})}>Сохранить статус</button></div></details>
 }
 export function Reader({n,db,idx,open,close,edit,goLocal,startLink,star,toggle,archive,remove,prev,next}){
@@ -61,13 +61,13 @@ export function Reader({n,db,idx,open,close,edit,goLocal,startLink,star,toggle,a
  <div className="readbody"><small className="areaTag" style={{color:hue(n.area)}}><Mark a={n.area}/>{[n.area,...n.extraAreas].filter(Boolean).join(' · ')||'Без области'}</small><h2>{n.title}</h2>{n.created!=null&&<><small>Создано {date(n.created,n.createdDateOnly)}</small><br/></>}<small>Обновлено {date(n.updated,n.dateOnly)} · Версия {n.revision}</small>
  {n.archived&&!stateLabel[n.decisionState]&&<section className="decision">В архиве · не использовать как актуальное знание</section>}
  {stateLabel[n.decisionState]&&<section className="decision"><h3>{stateLabel[n.decisionState]}</h3>{n.decisionReason&&<p>{n.decisionReason}</p>}{newer.map(item=><button key={item.id} className="statline" onClick={()=>open(item.id)}><ArrowUpRight/><span>{item.title}</span></button>)}</section>}
- <div className="actions">{!db.readOnly&&!n.mergedInto&&<button className="plain" onClick={()=>edit(n)}><PenLine/>Изменить</button>}{!n.archived&&<button className="plain" onClick={goLocal}><Focus/>Локальный граф</button>}{!n.archived&&!db.readOnly&&<button className="plain" onClick={startLink}><Link2/>Связать</button>}{db.local&&!n.mergedInto&&<button className="plain" onClick={()=>archive(n)}>{n.archived?<><ArchiveRestore/>Вернуть из архива</>:<><Archive/>В архив</>}</button>}</div>
+ <div className="actions">{!db.readOnly&&!n.mergedInto&&<button className="plain" onClick={()=>edit(n)}><PenLine/>Изменить</button>}{!n.archived&&<button className="plain" onClick={goLocal}><Focus/>Локальный граф</button>}{!n.archived&&!db.readOnly&&<button className="plain" onClick={startLink}><Link2/>Связать</button>}{db.local&&n.archived&&!n.mergedInto&&<button className="plain" onClick={()=>archive(n)}><ArchiveRestore/>Вернуть в актуальные</button>}</div>
  {db.local&&!n.mergedInto&&<Decision key={n.revision} n={n} db={db} archive={archive}/>}
  {history?<><h3>История версий</h3>{!versions.length&&<small>Нет предыдущих версий</small>}{versions.map((v,i)=><details key={i}><summary>{date(v.at)} · {v.before.title}</summary><p>{v.before.text}</p>{!n.mergedInto&&<button className="plain" onClick={()=>edit({...v.before,id:n.id,revision:n.revision,area:n.area,extraAreas:n.extraAreas})}>Открыть в редакторе</button>}</details>)}</>:<>
  {db.local&&<Materials n={n}/>}
  <Rich body={n.text} db={db} open={open}/>{n.details&&<Rich body={n.details} db={db} open={open}/>}
  <div className="tags">{n.tags.map(t=><span key={t}>#{t}</span>)}</div>
- {sections.map(([Icon,title,items])=><section key={title}><h3><Icon/>{title}<small>{items.length}</small></h3>{items.map(item=><button key={item.id} className="statline" onClick={()=>open(item.id)}><i className="dot" style={{background:hue(item.area)}}/><span>{item.archived?"Архив · ":""}{item.title}</span><ChevronRight/></button>)}</section>)}
+ {sections.map(([Icon,title,items])=><section key={title}><h3><Icon/>{title}<small>{items.length}</small></h3>{items.map(item=><button key={item.id} className="statline" onClick={()=>open(item.id)}><i className="dot" style={{background:hue(item.area)}}/><span>{item.archived?stateLabel[item.decisionState]+' · ':''}{item.title}</span><ChevronRight/></button>)}</section>)}
  {db.local&&<details><summary>Источник</summary><p>{n.sourceLabel||n.type}</p><small>{n.sourcePath}</small>{n.mergedSources?.map(x=><p key={x.id}><b>{x.title}</b><br/>{x.sourceLabel}<br/><small>{x.sourcePath}</small></p>)}</details>}{!db.readOnly&&!n.mergedInto&&<>{!db.local&&<small>{n.key}</small>}<br/><button className="danger" onClick={()=>C(!confirm)}><Trash2/>{db.local?'Удалить':'В корзину'}</button></>}
  {confirm&&<button className="plain" onClick={()=>remove(n)}>Подтвердить удаление</button>}</>}
  </div></aside>
@@ -99,7 +99,7 @@ export function Editor({n,db,save,close}){
  }
  async function submit(){if(!data.title.trim()||busy||uploading)return;B(true);try{await save(data)}finally{B(false)}}
  const titleKey=s=>s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')
- const duplicate=db.nodes.find(item=>item.id!==data.id&&titleKey(item.title)===titleKey(data.title))
+ const duplicate=db.nodes.find(item=>!item.archived&&item.id!==data.id&&titleKey(item.title)===titleKey(data.title))
  const extra=(data.extraAreas||[]).filter(a=>a!==data.area)
  const outgoing=(data.links||[]).filter(id=>!data.autoLinks?.includes(id))
  const cancel=()=>data===n?close():Q(true)
@@ -107,7 +107,7 @@ export function Editor({n,db,save,close}){
  <div className="editor"><div className="row"><h2>{data.id?'Редактор':'Новое знание'}</h2><button title="Закрыть" onClick={cancel}><X/></button></div>
  <input className="name" placeholder="Название знания" value={data.title} onChange={e=>field('title',e.target.value)} autoFocus maxLength="500"/>
  {db.local&&!duplicate&&(n.title!==data.title||n.text!==data.text||n.details!==data.details)&&<DraftMatches db={db} n={data}/>}
- {duplicate&&<small role="status">Такое название уже есть {duplicate.archived?'в архиве':'в памяти'} · {duplicate.area||'Без области'} · {date(duplicate.updated,duplicate.dateOnly)}</small>}
+ {duplicate&&<small role="status">Такое название уже есть в памяти · {duplicate.area||'Без области'} · {date(duplicate.updated,duplicate.dateOnly)}</small>}
  <div className="row"><select disabled={!!data.id&&!db.local} value={data.area} onChange={e=>{const a=e.target.value;D(d=>({...d,area:a,extraAreas:a?extra.filter(x=>x!==a):[]}))}}><option value="">Без области</option>{db.areas.map(a=><option key={a}>{a}</option>)}</select><span/>
  <button title="Вставить ссылку" disabled={mode} onClick={()=>{choose()}}><Link2/>Связать</button>
  <button onClick={()=>{M(!mode);P(null)}}>{mode?<><Braces/>Markdown</>:<><Eye/>Просмотр</>}</button></div>

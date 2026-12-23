@@ -6,7 +6,7 @@ fetch('/api/map',{method:'POST',headers:{'Content-Type':'application/json'},body
   const full=kind==='full'
   const server=data[kind].mcpServers['kiponema-local']
   for(const b of buttons)b.setAttribute('aria-pressed',String(b.dataset.kind===kind))
-  $('#about').textContent=full?'Клиент сможет читать и менять память, включая архив. Правки сохраняются сразу.':'Клиент сможет искать и читать фрагменты актуальных записей. Изменения отключены.'
+  $('#about').textContent=full?'Клиент читает и меняет память. По умолчанию видны актуальные знания. Для поиска в архиве попроси ИИ вызвать brain_read с archive=only.':'Клиент ищет среди актуальных записей. Для поиска в архиве укажи archive=true в search_notes. Изменения отключены.'
   $('#runtime').textContent=server.env?'Используется встроенная среда Electron. Устанавливать Node.js отдельно не требуется.':'Сервер написан на .NET, коннектор MCP работает через Node.js. Путь к среде уже указан в команде.'
   $('pre').textContent=JSON.stringify(data[kind],null,2)
   $('blockquote').textContent=full?'«Получи ID памяти через brain_boxes_list и покажи десять последних знаний через brain_recent».':'«Найди через search_notes записи о карте знаний».'

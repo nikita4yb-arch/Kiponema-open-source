@@ -28,6 +28,10 @@ test('Локальные заметки, внешние правки, ссылк
  assert.deepEqual((await client.listTools()).tools.map(x=>x.name),['search_notes'])
  const res=await client.callTool({name:'search_notes',arguments:{query:'рассвет'}})
  assert.equal(JSON.parse(res.content[0].text)[0].title,node.title)
+ const preview=JSON.parse(res.content[0].text)[0]
+ assert(preview.contextPartial&&preview.text.length<=322)
+ const byId=await client.callTool({name:'search_notes',arguments:{query:preview.id}})
+ assert.equal(JSON.parse(byId.content[0].text)[0].text,'Янтарный рассвет')
  }finally{await client.close()}
  const last=update({version:rewritten.version,node:saved,remove:true})
  assert.equal(last.nodes.length,2)
@@ -234,10 +238,36 @@ test('Локальные правки и MCP используют одну тр�
  const full=await call('brain_read',{boxId:id,kind:'items',view:'full'})
  assert.equal(full.entries.length,2)
  assert.equal(full.etag,renamed.version)
+ const tools=(await client.listTools()).tools
+ assert.equal(tools.length,8)
+ assert(Buffer.byteLength(JSON.stringify(tools))<8000)
+ assert.equal(tools.filter(t=>!t.annotations.readOnlyHint).length,1)
+ const brief=await call('brain_read',{boxId:id,kind:'items'})
+ assert(brief.entries.every(n=>n.contextPartial&&!('details' in n)&&!('sourcePath' in n)))
+ assert(JSON.stringify(brief).length<JSON.stringify(full).length)
+ const fuzzy=await call('brain_read',{boxId:id,query:'Экзамен расписание'})
+ assert.equal(fuzzy.searchMode,'partial')
+ assert.equal(fuzzy.entries[0].title,'Экзамен')
+ assert.equal((await call('brain_read',{boxId:id,query:'Экзамен расписание',searchMode:'text'})).totalMatched,0)
+ const checkFailure=async(op,pattern)=>{
+  await assert.rejects(()=>call('brain_write_batch',{boxId:id,reason:'test',requestId:'invalid',expectedEtag:full.etag,operations:[op]}),pattern)
+  assert.equal(ws.read(id).version,full.etag)
+ }
+ await checkFailure({kind:'cluster',id:area.id,title:'Ошибочная правка'},/REVISION_REQUIRED operations\[0\].revision/)
+ await checkFailure({kind:'item',id:'a',revision:100,title:'Проверка'},/REVISION_CONFLICT/)
+ await checkFailure({kind:'item',id:'a',revision:1,surprise:'test'},/INVALID_INPUT operations\[0\].*surprise/)
+ await checkFailure({kind:'item',id:'test',create:true,title:'Без области'},/AREA_REQUIRED/)
+ await checkFailure({kind:'item',id:'a',revision:1},/EMPTY_UPDATE/)
+ await assert.rejects(()=>call('brain_read',{boxId:id,expectedEtag:'wrong'}),/VERSION_CONFLICT/)
+ await assert.rejects(()=>call('brain_read',{boxId:id,archve:'only'}),/INVALID_INPUT.*archve/)
+ const h0=await call('brain_history',{boxId:id,itemId:'a'})
+ const h1=await call('brain_history',{boxId:id,itemId:'a',view:'full'})
+ assert(h0.entries.length&&h0.entries[0].before.contextPartial)
+ assert(!('text' in h0.entries[0].before)&&'text' in h1.entries[0].before)
  assert((await call('brain_icons',{boxId:id,query:'сервер'})).names.includes('Server'))
  const req={boxId:id,requestId:'new-note',reason:'Проверка',expectedEtag:full.etag,operations:[
   {kind:'item',id:'n2',create:true,title:'Запись',summary:'Текст',areaIds:['cluster:new'],related:['a']},
-  {kind:'area',id:'cluster:new',create:true,title:'Письма',icon:'Mail'}]}
+  {kind:'cluster',id:'cluster:new',create:true,title:'Письма',icon:'Mail'}]}
  const receipt=await call('brain_write_batch',req)
  assert.equal(receipt.status,'applied')
  assert.deepEqual(await call('brain_write_batch',req),receipt)
@@ -301,9 +331,25 @@ test('Локальные правки и MCP используют одну тр�
   const found=await call('brain_read',{boxId:id,archive:'only'})
   assert.equal(found.entries[0].id,n.id)
   assert.equal(found.entries[0].archived,true)
+  assert.equal(found.entries[0].decisionState,'cancelled')
+  assert.equal((await call('brain_read',{boxId:id,ids:[n.id]})).entries.length,0)
+  assert.equal((await call('brain_history',{boxId:id,itemId:n.id})).entries.length,0)
+  assert((await call('brain_history',{boxId:id,itemId:n.id,includeArchive:true})).entries.length)
+  assert(!(await call('brain_context',{boxId:id})).entries.some(x=>x.id===n.id))
+  await assert.rejects(()=>call('brain_duplicates',{boxId:id,itemId:n.id}))
+  assert(!(await call('brain_read',{boxId:id,kind:'clusters',view:'full'})).entries.some(c=>c.memberIds.includes(n.id)))
+  assert(!(await post({action:'duplicates',draft:{title:n.title}})).entries.some(p=>p.first===n.id))
+  await assert.rejects(()=>post({action:'search',query:n.title,scope:'unknown'}))
   assert(!(await call('brain_recent',{boxId:id})).entries.some(x=>x.id===n.id))
   assert(!(await call('brain_read',{boxId:id,kind:'items'})).entries.some(x=>x.id===n.id))
-  const restored=await call('brain_write_batch',{boxId:id,expectedEtag:archived.version,requestId:'restore',reason:'test',operations:[{kind:'item',id:n.id,revision:found.entries[0].revision,archived:false}]})
+  const overview=archived.nodes.find(x=>x.title==='Обзор')
+  const preserve={boxId:id,expectedEtag:archived.version,requestId:'hidden-link',reason:'test',operations:[
+   {kind:'item',id:overview.id,revision:overview.revision,related:[]}]}
+  const hiddenReceipt=await call('brain_write_batch',preserve)
+  assert.deepEqual(await call('brain_write_batch',preserve),hiddenReceipt)
+  const visibleOverview=await call('brain_read',{boxId:id,ids:[overview.id],view:'full'})
+  assert(!visibleOverview.entries[0].related.includes(n.id))
+  const restored=await call('brain_write_batch',{boxId:id,expectedEtag:hiddenReceipt.etag,requestId:'restore',reason:'test',operations:[{kind:'item',id:n.id,revision:found.entries[0].revision,archived:false}]})
   const again=ws.read(id).nodes.find(x=>x.id===n.id)
   assert(!again.archived)
   assert.equal(again.pictures[0].hash,hash)
@@ -347,20 +393,40 @@ test('Локальные правки и MCP используют одну тр�
   await assert.rejects(()=>status('self',editAfter.version,changed,'replaced',[changed.id]))
   await assert.rejects(()=>status('missing',editAfter.version,changed,'replaced',['missing']))
   const retired=await status('replace',editAfter.version,changed,'replaced',[keep.id])
-  const historyNote=(await call('brain_read',{boxId:id,ids:[changed.id],view:'full'})).entries[0]
+  const historyNote=(await call('brain_read',{boxId:id,ids:[changed.id],archive:'only',view:'full'})).entries[0]
   assert.equal(historyNote.archived,true)
   assert.equal(historyNote.decisionReason,'Отметка для проверки')
   assert.deepEqual(historyNote.supersededBy,[keep.id])
   assert.deepEqual(historyNote.related,changed.links)
   assert(!(await call('brain_recent',{boxId:id})).entries.some(x=>x.id===changed.id))
   assert((await call('brain_read',{boxId:id,decisionState:'replaced'})).entries.some(x=>x.id===changed.id))
-  const later=await status('defer',retired.etag,historyNote,'deferred')
+  await assert.rejects(()=>status('defer',retired.etag,historyNote,'deferred'))
+  const later=await status('cancel',retired.etag,historyNote,'cancelled')
+  const past=await call('brain_read',{boxId:id,archive:'only',decisionState:'cancelled',query:changed.title})
+  assert(past.entries.some(x=>x.id===changed.id)&&past.entries.every(x=>x.decisionState==='cancelled'))
+  assert(!(await call('brain_read',{boxId:id,query:changed.title,decisionState:'all'})).entries.some(x=>x.id===changed.id))
   const delayed=ws.read(id).nodes.at(-1)
   assert.equal(delayed.archived,true)
-  assert.equal(delayed.decisionState,'deferred')
+  assert.equal(delayed.decisionState,'cancelled')
   await status('back',later.etag,delayed,'current')
   assert.equal(ws.read(id).nodes.at(-1).archived,false)
   assert.deepEqual(ws.read(id).nodes.at(-1).supersededBy,[])
+  const cluster=(await call('brain_read',{boxId:id,ids:['cluster:new'],view:'full'})).entries[0]
+  const change={boxId:id,reason:'test',requestId:'cluster-alias',expectedEtag:ws.read(id).version,
+   operations:[{kind:cluster.kind,id:cluster.id,revision:cluster.revision,coreIdea:'Краткое описание'}]}
+  const applied=await call('brain_write_batch',change)
+  assert.deepEqual(await call('brain_write_batch',change),applied)
+  assert.equal(ws.read(id).areaInfo.find(c=>c.id===cluster.id).coreIdea,'Краткое описание')
+  assert.equal((await call('brain_read',{boxId:id,kind:'items',limit:1})).nextOffset,1)
+  const src=ws.read(id).nodes.find(n=>n.id==='n2')
+  const added=ws.read(id).nodes.find(n=>n.id!==src.id&&!src.links.includes(n.id)&&!n.archived)
+  const append={boxId:id,requestId:'link-only',reason:'test',expectedEtag:applied.etag,
+   operations:[{kind:'item',id:src.id,revision:src.revision,addRelated:[added.id,added.id]}]}
+  await assert.rejects(()=>call('brain_write_batch',{...append,operations:[{...append.operations[0],related:[]}]}),/LINK_MODE/)
+  const linked=await call('brain_write_batch',append)
+  assert.deepEqual(await call('brain_write_batch',append),linked)
+  assert.deepEqual(ws.read(id).nodes.find(n=>n.id===src.id).links,[...src.links,added.id])
+  assert.equal(ws.read(id).nodes.find(n=>n.id===added.id).revision,added.revision)
 
 
  }finally{server.close()}
@@ -394,10 +460,18 @@ test('WebAssembly размещает все узлы и сохраняет на�
   installLayout({...instance.exports,layout(...args){called++;instance.exports.layout(...args)}})
   const areas=Array.from({length:27},(_,i)=>'Group '+i)
   const nodes=Array.from({length:405},(_,i)=>({id:String(i),title:'Test '+i,area:areas[i%areas.length],links:[String((i+1)%405),String((i+27)%405)]}))
+  Object.assign(nodes[1],{archived:true,decisionState:'replaced'})
+  Object.assign(nodes[2],{archived:true,decisionState:'cancelled'})
   const index=indexOf({areas,nodes,areaInfo:[]})
   for(const [area,focus] of [[null,null],[areas[0],null],[null,'0']]){
    const {pts,paths,linkCount}=arrange(index,area,focus,1200,680)
    const ids=new Set(pts.map(p=>p.id))
+   if(!area&&!focus){
+    assert.equal(pts.find(p=>p.id==='1').past,'Заменено')
+    assert.equal(pts.find(p=>p.id==='2').past,'Отменено')
+    assert.equal(pts.filter(p=>p.past).length,2)
+    assert.notEqual(pts.find(p=>p.id==='1').c,pts.find(p=>p.id==='28').c)
+   }
    const expected=index.edges.filter(([a,b])=>ids.has(a.id)&&ids.has(b.id)).map(([a,b])=>[a.id,b.id])
    assert.deepEqual(paths.filter(([a])=>a.n).map(([a,b])=>[a.id,b.id]),expected)
    assert.equal(linkCount,expected.length)
@@ -494,4 +568,42 @@ test('Кнопка обновления и отложенный перезапу
  assert.deepEqual(runs,['updated.exe'])
  await check({dialog,restart},true,{...mock,stage:async()=>{throw Error('failed')}})
  assert.equal(dialogs.at(-1).type,'warning');assert.equal(runs.length,1)
+})
+
+test('Карта ждёт остановки курсора, повторно использует раскладку и находит точки после масштабирования',async()=>{
+ const out=path.join(os.tmpdir(),'kiponema-pointer-'+require('node:crypto').randomUUID()+'.cjs')
+ require('esbuild').buildSync({bundle:true,platform:'node',outfile:out,stdin:{resolveDir:__dirname,contents:
+  "export {hoverIntent} from './ui/motion'; export {indexOf,layoutFor,pointIndex} from './ui/graph'"}})
+ try{
+  const {hoverIntent,indexOf,layoutFor,pointIndex}=require(out)
+  const log=[],intent=hoverIntent(id=>log.push(id),15)
+  const pointer={clientX:2,clientY:5,pointerType:'mouse',buttons:0}
+  const rest=()=>new Promise(r=>setTimeout(r,35))
+  for(let i=0;i<80;i++)intent.track(String(i),{...pointer,clientX:i*7})
+  intent.clear()
+  await rest()
+  assert.deepEqual(log,[])
+  intent.track('a',pointer);intent.track('b',pointer)
+  assert.deepEqual(log,[])
+  await rest()
+  assert.deepEqual(log,['b'])
+  intent.track('b',pointer);intent.track('c',{...pointer,buttons:1})
+  intent.track('d',{...pointer,pointerType:'touch'})
+  intent.track('e',pointer);intent.cancel()
+  await rest()
+  assert.deepEqual(log,['b',null])
+  const areas=['A','B'],nodes=Array.from({length:32},(_,i)=>({id:String(i),title:'Test '+i,area:areas[i%2],links:[String((i+1)%32)]}))
+  const idx=indexOf({areas,nodes})
+  const layout=layoutFor(idx,null,null,950,690)
+  const detail=layoutFor(idx,'A',null,950,690)
+  assert.equal(detail.pts.length,16)
+  assert.equal(layoutFor(idx,null,null,950,690),layout)
+  assert.notEqual(layoutFor(indexOf({areas,nodes}),null,null,950,690),layout)
+  assert.notEqual(layoutFor(idx,null,null,900,690),layout)
+  const hit=pointIndex(layout.pts)
+  for(const [i,p] of layout.pts.entries())for(const z of [.78,1,2,5]){
+   const radius=Math.max(8,p.r*Math.min(1.25,Math.sqrt(z))+3)/z
+   for(const offset of [-radius,0,radius])assert(hit(p.x+offset,p.y-offset).includes(i))
+  }
+ }finally{fs.unlinkSync(out)}
 })

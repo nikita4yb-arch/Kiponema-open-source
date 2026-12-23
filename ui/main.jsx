@@ -46,6 +46,8 @@ function ModelSettings(){
 }
 function App(){
  const [archiveState,State]=useState('all')
+ const [showHistory,showPast]=useState(()=>localStorage.getItem('kip-map-history')!=='hide')
+ function toggleHistory(){showPast(!showHistory);localStorage.setItem('kip-map-history',showHistory?'hide':'show')}
  const [network,chooseNetwork]=useState(()=>localStorage.getItem('kip-map-mode')!=='areas')
  function setNetwork(value){chooseNetwork(value);localStorage.setItem('kip-map-mode',value?'network':'areas')}
  const [db,D]=useState(null),[page,P]=useState('map'),[area,A]=useState(null),[focus,F]=useState(null),[full,U]=useState(false),[small,S]=useState(false),[mob,M]=useState(false),[expanded,E]=useState('~'),[query,Q]=useState(null),[edit,T]=useState(null),[modal,L]=useState(null),[fault,err]=useState(''),[toast,V]=useState(''),[trail,R]=useState([]),[pos,I]=useState(-1),[sort,Y]=useState('date'),[filter,K]=useState(''),[idxSearch,J]=useState(0)
@@ -92,7 +94,7 @@ function App(){
  const reset=()=>{R([]);I(-1)};const close=()=>motion(reset)
  function go(p,a=null,f=null,link=null){motion(()=>{P(p);A(a);F(f);begin(link);U(false);M(false);reset();Q(null);K('');L(null)})}
  function connect(first,last){
-  if(!first||first===last)return
+  if(!first||first===last||!idx.by.has(first)||last&&!idx.by.has(last))return
   Join({first,last,version:db.version})
  }
  const first=allIndex?.by.get(joining?.first),last=allIndex?.by.get(joining?.last)
@@ -127,26 +129,27 @@ function App(){
  window.addEventListener('keydown',key);return()=>window.removeEventListener('keydown',key)
  })
  const term=(query??filter).trim()
+ const searchScope=page==='archive'&&query===null?(archiveState==='all'?'archive':archiveState):'active'
  const [related,Found]=useState(null)
  useEffect(()=>{
-  if(!db?.local||term.length<2||term.includes('#')||page==='archive'&&query===null){Found(null);return}
+  if(!db?.local||term.length<2||term.includes('#')){Found(null);return}
   let gone=false,timer
   const find=async()=>{
    try{
-    const res=await action('search',{query:term})
+    const res=await action('search',{query:term,scope:searchScope})
     if(gone)return
-    Found({...res,term})
+    Found({...res,term,scope:searchScope})
     if(res.mode==='indexing')timer=setTimeout(find,1600)
    }catch{if(!gone)Found(null)}
   }
   timer=setTimeout(find,280)
   return()=>{gone=true;clearTimeout(timer)}
- },[term,db?.version,page,query===null])
+ },[term,db?.version,page,query===null,searchScope])
  if(!db)return <div className="waiting">{fault||'Открываю хранилище…'}</div>
  const recentItems=recent.map(id=>idx.by.get(id)).filter(Boolean)
  const search=(list,q)=>!q.trim()?list:list.filter(n=>q.trim().toLowerCase().split(/\s+/).every(k=>k.startsWith('#')?n.tags.some(t=>t.toLowerCase().includes(k.slice(1))):[n.title,n.area,...n.extraAreas,n.text,n.details,...n.tags].join(' ').toLowerCase().includes(k)))
  const addRelated=(base,pool)=>{
-  if(related?.term!==term||!term)return base
+  if(related?.term!==term||related.scope!==searchScope||!term)return base
   const by=new Map(pool.map(n=>[n.id,n]))
   return [...base,...related.hits.map(h=>by.get(h.id)).filter(n=>n&&!base.includes(n))]
  }
@@ -154,18 +157,19 @@ function App(){
  const matches=query===null?[]:addRelated(search(searchable,query).sort((a,b)=>Number(b.title.toLowerCase().startsWith(query.toLowerCase()))-Number(a.title.toLowerCase().startsWith(query.toLowerCase()))),searchable).slice(0,25)
  const scoped=page==='recent'?active.nodes.filter(n=>!n.decisionState||n.decisionState==='current').sort((a,b)=>(b.updated??-Infinity)-(a.updated??-Infinity)||a.id.localeCompare(b.id)).slice(0,10):page==='archive'?db.nodes.filter(n=>n.archived&&(archiveState==='all'||n.decisionState===archiveState)):area===null?active.nodes:idx.groups.find(g=>g.a===area)?.items||[]
  const pool=scoped.filter(n=>page==='saved'?starred.includes(n.id):page==='isolated'?!idx.degree.get(n.id):page==='linked'?idx.degree.get(n.id)>0:true)
- const listed=addRelated(search(pool,filter).sort((a,b)=>sort==='name'?a.title.localeCompare(b.title,'ru'):sort==='degree'?idx.degree.get(b.id)-idx.degree.get(a.id):b.updated-a.updated),pool)
+ const mapIdx=showHistory?allIndex:idx,degree=page==='archive'?allIndex.degree:idx.degree
+ const listed=addRelated(search(pool,filter).sort((a,b)=>sort==='name'?a.title.localeCompare(b.title,'ru'):sort==='degree'?degree.get(b.id)-degree.get(a.id):b.updated-a.updated),pool)
  const focused=idx.by.has(focus)?focus:null
  const guide=()=>location.assign('/guide.html')
  return <AreaIcons.Provider value={new Map(db.areas.map((a,i)=>[a,db.areaInfo[i]?.icon||catalog.suggest(a)]))}><div className={'frame '+(small?'small ':'')+(mob?'mob ':'')+(full?'full ':'')+(current?'reading':'')}>
  {mob&&<div className="shade" onClick={()=>M(false)}/>}
  <aside className="side"><button className="logo" onClick={()=>go('map')}><img src="/art/kiponema-symbol.svg"/><b>Kiponema</b></button>
- <div className="sidenav">{nav.filter(([p])=>db.local||!['archive','review'].includes(p)).map(([p,t,Icon])=><button className={page===p?'active':''} key={p} onClick={()=>{if(p==='recent')Y('date');go(p)}}><Icon/>{t}{p==='all'&&<small>{active.nodes.length}</small>}</button>)}</div>
+ <div className="sidenav">{nav.filter(([p])=>db.local||!['archive','review'].includes(p)).map(([p,t,Icon])=><button className={page===p?'active':''} key={p} onClick={()=>{if(p==='recent')Y('date');go(p)}}><Icon/>{t}{p==='all'&&<small>{active.nodes.length}</small>}{p==='archive'&&<small>{db.nodes.length-active.nodes.length}</small>}</button>)}</div>
  <div className="tree"><div className="caption">Области{!db.readOnly&&<button title="Создать область" onClick={()=>L({index:db.areas.length})}><Plus/></button>}</div>
- {idx.groups.map(({a,items})=><div key={a}><div className={'folder '+(area===a?'selected':'')}><button title={expanded===a?'Свернуть':'Развернуть'} onClick={()=>motion(()=>E(expanded===a?'~':a))}>{expanded===a?<ChevronDown/>:<ChevronRight/>}</button>
+ {(page==='map'?mapIdx:idx).groups.map(({a,items})=><div key={a}><div className={'folder '+(area===a?'selected':'')}><button title={expanded===a?'Свернуть':'Развернуть'} onClick={()=>motion(()=>E(expanded===a?'~':a))}>{expanded===a?<ChevronDown/>:<ChevronRight/>}</button>
  <button title={a||"Без области"} onClick={()=>go(page==='all'?'all':'map',a)}><i className="dot" style={{background:hue(a)}}/><span>{a||'Без области'}</span><small>{items.length}</small></button>
  {a&&!db.readOnly&&<button className="more" title="Изменить область" onClick={()=>L({index:db.areas.indexOf(a),a})}><Ellipsis/></button>}</div>
- {expanded===a&&<div className="subtree">{items.map(n=><button key={n.id} title={n.title} onClick={()=>open(n.id)}><FileText/><span>{n.title}</span></button>)}{!db.readOnly&&<button onClick={()=>editor({title:'',text:'',area:a,tags:[]})}><Plus/>Добавить</button>}</div>}</div>)}
+ {expanded===a&&<div className="subtree">{items.map(n=><button key={n.id} title={n.title} onClick={()=>open(n.id)}><FileText opacity={n.archived?.45:1}/><span>{n.archived?'Архив · ':''}{n.title}</span></button>)}{!db.readOnly&&<button onClick={()=>editor({title:'',text:'',area:a,tags:[]})}><Plus/>Добавить</button>}</div>}</div>)}
  {recentItems.length>0&&<><div className="caption">Открывали</div><div className="subtree">{recentItems.slice(0,4).map(n=><button key={n.id} onClick={()=>open(n.id)}><Clock/><span>{n.title}</span></button>)}</div></>}
  </div>
  <div className="foot"><button onClick={guide}><Plug/>Подключение ИИ<ArrowUpRight/></button><button onClick={()=>go('settings')}><Settings/>Настройки</button>
@@ -178,14 +182,14 @@ function App(){
  {!db.readOnly&&<button className="primary" onClick={()=>editor()}><Plus/>Новое знание</button>}</header>
  {fault&&<div className="warning">{fault}</div>}
  <div className="desk">
- {page==='map'&&!network&&db.local&&(idx.groups.length>8||idx.by.size>150)&&area===null&&!focused?<Overview graph={()=>setNetwork(true)} position={mapPosition} idx={idx} setArea={a=>{A(a);F(null);reset()}} full={full} setFull={U}/>:page==='map'?<Graph overview={area===null&&!focused&&network&&(idx.groups.length>8||idx.by.size>150)?()=>setNetwork(false):null} readOnly={db.readOnly} key={String(area)+focused} connect={connect} initialLink={initialLink} onCancelLink={()=>begin(null)} idx={idx} area={area} setArea={a=>{A(a);F(null);reset();begin(null)}} focus={focused} setFocus={F} open={open} full={full} setFull={U}/>:page==='review'?<Review db={db} idx={allIndex} open={open} request={request} toast={toastIt}/>:page==='stats'?<Stats db={active} idx={idx} open={open} show={go}/>:page==='settings'?<section className="scroll setup"><h1>Настройки</h1><article><h2>Тема сада</h2><div className="actions">{[['light','Светлая'],['dark','Тёмная']].map(([k,t])=><button key={k} className={theme===k?'primary':'plain'} aria-pressed={theme===k} onClick={()=>theme!==k&&motion(()=>H(k))}>{t}{theme===k&&<Check/>}</button>)}</div></article>
+ {page==='map'&&!network&&db.local&&(mapIdx.groups.length>8||mapIdx.by.size>150)&&area===null&&!focused?<Overview graph={()=>setNetwork(true)} position={mapPosition} idx={mapIdx} setArea={a=>{A(a);F(null);reset()}} full={full} setFull={U}/>:page==='map'?<Graph overview={area===null&&!focused&&network&&(mapIdx.groups.length>8||mapIdx.by.size>150)?()=>setNetwork(false):null} readOnly={db.readOnly} connect={connect} initialLink={initialLink} onCancelLink={()=>begin(null)} idx={mapIdx} showHistory={showHistory} toggleHistory={toggleHistory} archivedCount={db.nodes.length-active.nodes.length} area={area} setArea={a=>{A(a);F(null);reset();begin(null)}} focus={focused} setFocus={F} open={open} full={full} setFull={U}/>:page==='review'?<Review db={db} idx={allIndex} open={open} request={request} toast={toastIt}/>:page==='stats'?<Stats db={active} idx={idx} open={open} show={go}/>:page==='settings'?<section className="scroll setup"><h1>Настройки</h1><article><h2>Тема сада</h2><div className="actions">{[['light','Светлая'],['dark','Тёмная']].map(([k,t])=><button key={k} className={theme===k?'primary':'plain'} aria-pressed={theme===k} onClick={()=>theme!==k&&motion(()=>H(k))}>{t}{theme===k&&<Check/>}</button>)}</div></article>
  {!db.local&&<><article><h2>Файлы Obsidian</h2><p>{db.file}</p><div className="actions"><a className="plain" href="/vault.html">Хранилище <ArrowUpRight/></a><a className="plain" download="Kiponema.json" href={'data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify({nodes:db.nodes,areas:db.areas,areaInfo:db.areaInfo},null,2))}><Download/>Экспорт JSON</a></div></article>
  <article><h2>Инструменты</h2><p>Поиск для внешней модели доступен через MCP только для чтения.</p><div className="actions"><button className="plain" onClick={guide}>Подключение ИИ</button></div></article></>}
  {db.local&&<ModelSettings/>}<article><h2>Горячие клавиши</h2><p>Ctrl + K или Ctrl + O　 Поиск знаний</p>{!db.readOnly&&<><p>Ctrl + N　 Новое знание</p><p>Ctrl + Enter　 Сохранить</p></>}<p>Esc　 Закрыть панель</p></article></section>:
- <section className="scroll library"><div className="title"><h1>{area??titles[page]}</h1><span>{count(listed.length)}</span></div><div className="row"><input placeholder="Название, текст или #тег" value={filter} onChange={e=>K(e.target.value)}/>{page==='archive'&&<select aria-label="Статус" value={archiveState} onChange={e=>State(e.target.value)}><option value="all">Все статусы</option><option value="current">В архиве</option><option value="replaced">Заменено</option><option value="deferred">Отложено</option><option value="cancelled">Отменено</option></select>}{page!=='recent'&&<select value={sort} onChange={e=>Y(e.target.value)}><option value="date">По дате</option><option value="name">По названию</option><option value="degree">По связям</option></select>}</div><Entries items={listed} open={open} idx={allIndex} starred={starred}/></section>}
+ <section className="scroll library"><div className="title"><h1>{area??titles[page]}</h1><span>{count(listed.length)}</span></div><div className="row"><input placeholder={page==='archive'?'Поиск в архиве по смыслу или словам…':'Название, текст или #тег'} value={filter} onChange={e=>K(e.target.value)}/>{page==='archive'&&<select aria-label="Статус" value={archiveState} onChange={e=>State(e.target.value)}><option value="all">Все статусы</option><option value="replaced">Заменено</option><option value="cancelled">Отменено</option></select>}{page!=='recent'&&<select value={sort} onChange={e=>Y(e.target.value)}><option value="date">По дате</option><option value="name">По названию</option><option value="degree">По связям</option></select>}</div>{page==='archive'&&term.length>=2&&!term.includes('#')&&related?.term===term&&related.scope===searchScope&&<small className="searchStatus">{related.mode==='hybrid'?'MiniLM · поиск по смыслу и словам':related.mode==='indexing'?'Индексирую архив · пока поиск по словам':'Поиск по словам'}</small>}<Entries items={listed} open={open} idx={allIndex} starred={starred}/></section>}
  {current&&<Reader key={current.id} n={current} db={db} idx={allIndex} archive={async (n,change)=>{
-  const fields=change||(n.archived?{archived:false,decisionState:'current',supersededBy:[],decisionReason:''}:{archived:true})
-  try{await request({node:{...n,...fields}});close();toastIt(change?'Статус сохранён':n.archived?'Знание восстановлено':'Знание в архиве')}catch(e){toastIt(e.message)}
+  const fields=change||{archived:false,decisionState:'current',supersededBy:[],decisionReason:''}
+  try{await request({node:{...n,...fields}});close();toastIt(change?'Статус сохранён':'Знание восстановлено')}catch(e){toastIt(e.message)}
  }} open={open} close={close} edit={editor} goLocal={()=>go('map',null,current.id)} startLink={()=>db.local?connect(current.id,null):go('map',null,null,current.id)} star={starred.includes(current.id)} toggle={()=>favorite(current.id)} remove={n=>save(n,true)} prev={pos>0?()=>I(pos-1):null} next={pos<trail.length-1?()=>I(pos+1):null}/>}
  </div></section>
  {query!==null&&<div className="veil" onMouseDown={e=>{if(e.target===e.currentTarget)Q(null)}}><div className="finder"><div><Search/><input autoFocus placeholder="По смыслу, названию или #тегу…" value={query} onKeyDown={e=>{if(e.key==='Enter'&&matches[idxSearch])open(matches[idxSearch].id);if(['ArrowDown','ArrowUp'].includes(e.key)&&matches.length){e.preventDefault();const i=(idxSearch+(e.key==='ArrowUp'?-1:1)+matches.length)%matches.length;J(i);document.getElementById('result'+i)?.scrollIntoView({block:'nearest'})}}} onChange={e=>{Q(e.target.value);J(0)}}/><button onClick={()=>Q(null)}><kbd>Esc</kbd></button></div><section>{related?.term===term&&related.mode==='indexing'&&<small className="searchStatus">Индексирую заметки · доступен поиск по словам</small>}{related?.term===term&&related.mode==='unavailable'&&<small className="searchStatus">Сейчас доступен поиск по словам</small>}{matches.map((n,i)=><button id={'result'+i} key={n.id} onClick={()=>open(n.id)} className={i===idxSearch?'active':''}><Mark a={n.area} color={hue(n.area)}/><span>{n.title}</span><small>{query.trim()&&!search([n],query).length?'По смыслу · ':''}{n.area}</small><ArrowRight/></button>)}{!matches.length&&<p className="zero">Совпадений нет</p>}</section>{!db.readOnly&&<button onClick={()=>editor({title:query,text:'',area:area??'',tags:[]})}><Plus/>Создать знание</button>}</div></div>}

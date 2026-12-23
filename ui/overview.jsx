@@ -3,7 +3,7 @@ import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
 import {Tree} from './tree'
 import {Maximize2,ListTree,Minimize2,Plus,Minus,Network,Search,X} from 'lucide-react'
 import {Mark,hue,links,count,plural} from './graph'
-import {motion} from './motion'
+import {motion,useHoverIntent} from './motion'
 
 export function topology(idx){
  const areas=new Map(idx.areaInfo.map((c,i)=>[c.id,idx.areas[i]]))
@@ -53,7 +53,7 @@ export function place(points,columns,width,height){
 export function Overview({graph,idx,setArea,full,setFull,position}){
  const saved=position?.current||{}
  const view=useRef(),[width,W]=useState(saved.width||1000),[scale,Z]=useState(saved.scale||1)
- const [active,H]=useState(null),[query,Q]=useState(saved.query||''),[searching,S]=useState(!!saved.query)
+ const [active,intent]=useHoverIntent(),[query,Q]=useState(saved.query||''),[searching,S]=useState(!!saved.query)
  const hierarchical=idx.areaInfo.some(c=>c.parentIds?.length)
  const [tree,setTree]=useState(()=>hierarchical&&(typeof localStorage==='undefined'||localStorage.getItem('kip-layout')!=='network'))
  const [hidden,collapse]=useState(saved.hidden||new Set())
@@ -68,7 +68,7 @@ export function Overview({graph,idx,setArea,full,setFull,position}){
  },[position,scale,query,hidden,width])
  function changeMode(value){
   if(value===tree)return
-  H(null)
+  intent.clear()
   localStorage.setItem('kip-layout',value?'tree':'network')
   motion(()=>{setTree(value);view.current?.scrollTo(0,0)})
  }
@@ -84,7 +84,7 @@ export function Overview({graph,idx,setArea,full,setFull,position}){
  const positions=useMemo(()=>tree?null:place(shown,columns,width,rowHeight),[tree,shown,columns,width,rowHeight])
  const selected=active===null?null:points.find(p=>p.a===active)
  const zoom=step=>{Z(s=>Math.max(.85,Math.min(1.45,Math.round((s+step)*100)/100)))}
- const change=q=>{Q(q);H(null);view.current.scrollTop=0}
+ const change=q=>{Q(q);intent.clear();view.current.scrollTop=0}
  return <div className="graphBox overview">
   <div className="maphead"><div><h1>Карта знаний</h1>
    <div className="metric">{count(idx.by.size)}<i/>{links(idx.edges.length)}<i/>{plural(idx.areas.length,'область','области','областей')}</div></div>
@@ -94,8 +94,8 @@ export function Overview({graph,idx,setArea,full,setFull,position}){
     <button className="plain" title={full?'Показать панели':'Во весь экран'} onClick={()=>motion(()=>setFull(!full))}>{full?<Minimize2/>:<Maximize2/>}</button>
    </div>
   </div>
-  <div className="topicViewport" ref={view}>
-   {tree?<Tree idx={idx} width={width} scale={scale} query={query} setArea={setArea} active={active} H={H} hidden={hidden} toggle={toggle}/>:<div className="topicCanvas" style={{height:Math.ceil(shown.length/columns)*rowHeight+12}}>
+  <div className="topicViewport" ref={view} onScroll={intent.clear} onPointerLeave={intent.clear} onPointerDown={intent.clear}>
+   {tree?<Tree idx={idx} width={width} scale={scale} query={query} setArea={setArea} active={active} intent={intent} hidden={hidden} toggle={toggle}/>:<div className="topicCanvas" style={{height:Math.ceil(shown.length/columns)*rowHeight+12}}>
     <GPU width={width} height={Math.ceil(shown.length/columns)*rowHeight+12} scene={({curve})=>pairs.forEach(({a,b,direct,knowledge},i)=>{
      const p=positions.get(a),q=positions.get(b),lit=active===a||active===b
      if(!p||!q||(!lit&&(!direct&&knowledge<5||Math.abs(p.y-q.y)>rowHeight*2.1)))return
@@ -115,7 +115,7 @@ export function Overview({graph,idx,setArea,full,setFull,position}){
      const size=Math.round(Math.min(60,32+Math.sqrt(g.items.length)*2.8)*scale)
      const relation=selected?.adj.get(g.a)
      const name=g.a||'Без области'
-     return <button key={g.a} className={'topicNode '+(selected&&active!==g.a&&!relation?'fade':'')} style={{left:g.x,top:g.y,width:Math.min(300,width/columns-8),'--ink':hue(g.a),'--size':size+'px','--delay':(i%12)*20+'ms',fontSize:Math.max(13,15*scale)}} title={name+' · '+count(g.items.length)} onPointerEnter={()=>H(g.a)} onPointerLeave={()=>H(null)} onFocus={()=>H(g.a)} onBlur={()=>H(null)} onClick={()=>motion(()=>setArea(g.a))}>
+     return <button key={g.a} className={'topicNode '+(selected&&active!==g.a&&!relation?'fade':'')} style={{left:g.x,top:g.y,width:Math.min(300,width/columns-8),'--ink':hue(g.a),'--size':size+'px','--delay':(i%12)*20+'ms',fontSize:Math.max(13,15*scale)}} title={name+' · '+count(g.items.length)} onPointerMove={e=>intent.track(g.a,e)} onPointerLeave={intent.clear} onFocus={e=>{if(e.target.matches(':focus-visible'))intent.show(g.a)}} onBlur={intent.clear} onClick={()=>motion(()=>setArea(g.a))}>
       <span className="topicPin"><Mark a={g.a}/><small>{g.items.length}</small></span>
       <span className="topicName">{name}</span>
      </button>

@@ -2,7 +2,7 @@
   "name": "kiponema-local",
   "productName": "Kiponema Community",
   "private": true,
-  "version": "0.0.2",
+  "version": "0.0.3",
   "main": "electron.cjs",
   "scripts": {
     "start": "electron .",

@@ -25,6 +25,11 @@ function state(base,delta){
  for(const n of base.nodes)items.set(n.id,{...n,areaIds:[n.area,...n.extraAreas].filter(Boolean).map(a=>ids.get(a))})
  for(const c of delta.areas)areas.set(c.id,c)
  for(const item of delta.nodes)if(item.deleted)items.delete(item.id);else items.set(item.id,item)
+ // Older snapshots could store a separate archive flag or a deferred decision.
+ for(const [id,n] of items){
+  const decisionState=n.decisionState==='replaced'?'replaced':n.archived||n.decisionState==='deferred'||n.decisionState==='cancelled'?'cancelled':'current'
+  items.set(id,{...n,decisionState,archived:decisionState!=='current'})
+ }
  return {areas,items}
 }
 function materialize(base,delta){
@@ -64,6 +69,11 @@ function change(base,delta,ops,actor,result){
   requireTrue(keyOk(id)&&!touched.has(id),'Недопустимый или повторный ID.')
   touched.add(id)
   const old=(isArea?areas:items).get(id)
+  if(actor==='ai'){
+   if(op.create&&old)throw Error('ID_EXISTS '+id+': check duplicates or use a new id.')
+   if(!op.create&&!old)throw Error('NOT_FOUND '+id+': check kind and id.')
+   if(!op.create&&op.revision!==old.revision)throw Error('REVISION_CONFLICT '+id+': read full again and reconcile changes.')
+  }
   requireTrue(op.create?!old&&![...delta.nodes].some(n=>n.id===id):old&&op.revision===old.revision,'Запись изменилась. Обнови карту.')
   if(op.create)newIds.push(id)
   if(isArea){
@@ -102,9 +112,10 @@ function change(base,delta,ops,actor,result){
    requireTrue(typeof op.archived==='boolean')
    n.archived=op.archived
   }
-  if(op.decisionState!==undefined||op.supersededBy!==undefined||op.decisionReason!==undefined||op.archived===false){
-   const next=op.decisionState??(op.archived===false?'current':n.decisionState)
-   requireTrue(['current','replaced','deferred','cancelled'].includes(next),'Неизвестный статус.')
+  if(op.decisionState!==undefined||op.supersededBy!==undefined||op.decisionReason!==undefined||op.archived!==undefined){
+   let next=op.decisionState??(op.archived===false?'current':n.decisionState)
+   if(op.archived===true&&next==='current')next='cancelled'
+   requireTrue(['current','replaced','cancelled'].includes(next),'Неизвестный статус.')
    const changed=next!==n.decisionState
    const reason=op.decisionReason??(changed?'':n.decisionReason??'')
    requireTrue(typeof reason==='string'&&reason.length<=600,'Причина должна быть короче 600 символов.')
@@ -114,7 +125,7 @@ function change(base,delta,ops,actor,result){
     requireTrue(targets.length&&targets.every(k=>k!==id),'Укажи новое решение.')
     n.validateReplacement=true
    }
-   if(changed)n.archived=next!=='current'
+   n.archived=next!=='current'
    n.decisionState=next;n.supersededBy=targets;n.decisionReason=reason.trim()
   }
   if(actor==='manual'){
@@ -124,11 +135,22 @@ function change(base,delta,ops,actor,result){
   n.tags=list(op.tags??n.tags)
   n.areaIds=list(op.areaIds??old?.areaIds??[])
   if(actor==='ai'&&op.create)requireTrue(n.areaIds.length,'У нового знания должна быть область.')
-  // Metadata-only edits must not re-resolve historical wiki links.
-  if(old&&n.text===old.text&&n.details===old.details&&(op.links===undefined||JSON.stringify(op.links)===JSON.stringify(old.links))){
+  // Keep the request byte-for-byte stable for retries, including filtered archived links.
+  let requested=op.links
+  if(actor==='ai'&&op.addRelated){
+   requireTrue(requested===undefined,'Выбери один способ изменения связей.')
+   requested=list([...(old?.links||[]),...list(op.addRelated)])
+  }
+  if(actor==='ai'&&old&&!old.archived&&requested!==undefined){
+   const hidden=old.links.filter(k=>items.get(k)?.archived)
+   if(hidden.length)requested=list([...list(requested),...hidden])
+  }
+  // Link-only edits cannot change which wiki references were resolved in the text.
+  if(old&&n.text===old.text&&n.details===old.details){
+   if(requested!==undefined)n.links=list([...list(requested),...(old.autoLinks||[])])
    storeNode(old,n);continue
   }
-  const direct=list(op.links??old?.links??[]).filter(x=>!old?.autoLinks?.includes(x))
+  const direct=list(requested??old?.links??[]).filter(x=>!old?.autoLinks?.includes(x))
   const auto=refs(n.text+'\n'+n.details,items).filter(x=>x!==id&&!direct.includes(x))
   n.autoLinks=auto;n.links=list([...direct,...auto])
   storeNode(old,n)
@@ -190,7 +212,7 @@ function createWorkspace(file,baseRead){
     const old=sql.prepare('SELECT hash,result FROM receipts WHERE box=? AND request=?').get(id,request)
     if(old){requireTrue(old.hash===digest(input),'Этот requestId уже использован.');return JSON.parse(old.result)}
    }
-   requireTrue(input.version===db.version,'Данные изменились. Обнови карту перед сохранением.')
+   requireTrue(input.version===db.version,actor==='ai'?'VERSION_CONFLICT Read full again, reconcile changes, use new etag and requestId.':'Данные изменились. Обнови карту перед сохранением.')
    requireTrue(input.createBox===undefined,'Доступна только единая память.')
    const delta=structuredClone(previous)
    let ops=input.operations

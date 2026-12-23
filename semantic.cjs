@@ -76,7 +76,7 @@ function prepare(db){
  if(!warming)warming=build(db).catch(e=>{retryAt=Date.now()+30000;instance=null;throw e}).finally(()=>{warming=null})
  return warming
 }
-async function search(db,query,wait=true){
+async function search(db,query,wait=true,allowed=null){
  if(!query?.trim()||!model.ready())return {mode:'text',hits:[]}
  try{
   if(index?.version!==db.version){
@@ -90,6 +90,7 @@ async function search(db,query,wait=true){
   const [q]=await current.encode([query.trim().slice(0,500)])
   const hits=[]
   for(const [id,keys] of current.lists){
+   if(allowed&&!allowed.has(id))continue
    let best=-1
    for(const key of keys){
     const v=current.vectors.get(key)
