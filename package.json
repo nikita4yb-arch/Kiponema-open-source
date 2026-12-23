@@ -2,7 +2,7 @@
   "name": "kiponema-local",
   "productName": "Kiponema Community",
   "private": true,
-  "version": "0.0.1",
+  "version": "0.0.2",
   "main": "electron.cjs",
   "scripts": {
     "start": "electron .",
@@ -12,13 +12,16 @@
     "release:win": "node build.cjs && node --test tests.cjs && node package-win.cjs"
   },
   "dependencies": {
+    "@huggingface/tokenizers": "0.3.0",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "lucide-react": "^1.95.0",
+    "onnxruntime-node": "1.22.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "yaml": "^2.9.1",
+    "yauzl": "3.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

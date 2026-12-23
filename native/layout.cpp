@@ -34,9 +34,11 @@ extern "C" void layout(int n,int hubs,int links,double w,double h,int focus,int 
    for(int k=n;k<n+hubs;k++){
     auto q=rows[k];
     double dx=p.x-q.x,dy=p.y-q.y;
-    if(gap==4 ? (dx*dx+dy*dy<(q.r+12)*(q.r+12)||(__builtin_fabs(dx)<45&&dy>q.r&&dy<q.r+31)) : (__builtin_fabs(dx)<q.r+22&&__builtin_fabs(dy)<q.r+24)||(__builtin_fabs(dx)<82&&dy>0&&dy<q.r+48)){
+    const double margin=q.r+p.r+(gap==4?7:17);
+    if(dx*dx+dy*dy<margin*margin){
      double d=length(dx,dy);
-     p.x+=d?4*dx/d:4;p.y+=d?5*dy/d:0;
+     const double step=margin-d;
+     p.x+=d?step*dx/d:step;p.y+=d?step*dy/d:0;
     }
    }
    int bin=int(clamp(p.y/cell+1,1,height-2))*cols+int(clamp(p.x/cell+1,1,cols-2));
@@ -53,9 +55,7 @@ extern "C" void layout(int n,int hubs,int links,double w,double h,int focus,int 
    }
    nextPoint[i]=first[bin];first[bin]=i;
   }
-  for(int i=focus?1:0;i<n;i++){
-   rows[i].x=clamp(rows[i].x,22,w-22);rows[i].y=clamp(rows[i].y,25,h-28);
-  }
+
  }
  if(focus||n>=220)return;
  for(int i=0;i<n;i++)head[i]=-1;

@@ -4,6 +4,7 @@ const os=require('node:os'),fs=require('node:fs'),path=require('node:path')
 const {Client}=require('@modelcontextprotocol/sdk/client/index.js')
 const {StdioClientTransport}=require('@modelcontextprotocol/sdk/client/stdio.js')
 process.env.KIPONEMA_COMMUNITY_VAULT=fs.mkdtempSync(path.join(os.tmpdir(),'kiponema-test-'))
+process.env.LOCALAPPDATA=fs.mkdtempSync(path.join(os.tmpdir(),'kiponema-isolated-'))
 const {read,update,file}=require('./store.cjs')
 test('Локальные заметки, внешние правки, ссылки и MCP',async()=>{
  let db=read()
@@ -249,7 +250,7 @@ test('Локальные правки и MCP используют одну тр�
  assert.deepEqual(after.nodes[0].links,[])
  assert.equal(after.history[0].before.id,'a')
  assert.equal(fs.readFileSync(f,'utf8'),JSON.stringify(snap))
- const server=await require('./server.cjs').start(0,{enabled:()=>true,readOwner:ws.read,updateOwner:ws.apply})
+ const server=await require('./server.cjs').start(0,{enabled:()=>true,readOwner:ws.read,updateOwner:ws.apply,picture:ws.picture})
  try{
   const origin='http://127.0.0.1:'+server.address().port
   const url=origin+'/api/map?box='+id
@@ -280,6 +281,68 @@ test('Локальные правки и MCP используют одну тр�
   const remote=await call('brain_read',{boxId:id,kind:'items',view:'full',ids:[article.id]})
   assert.equal(remote.entries[0].summary,'После правки')
   assert.equal(edited.areaInfo.at(-1).icon,'Microscope')
+  const conf=await post({action:'config'})
+  assert(conf.full.mcpServers['kiponema-local'].args[0].endsWith('garden.cjs'))
+  const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aV8AAAAASUVORK5CYII='
+  const n=edited.nodes.find(n=>n.id===article.id)
+  const upload=await post({version:edited.version,node:{...n,pictures:[{name:'a.png',data:png}],folders:[home]}})
+  const savedNote=upload.nodes.find(x=>x.id===n.id)
+  assert(savedNote.created&&savedNote.updated>=savedNote.created)
+  assert.deepEqual(savedNote.localPaths,[home])
+  const hash=savedNote.pictures[0].hash
+  assert.equal((await post({action:'picture',id:n.id,hash})).data,png)
+  assert.equal((await fetch(route,{method:'POST',headers,body:JSON.stringify({action:'picture',id:'unknown',hash})})).status,400)
+  const {openFolder}=require('./materials.cjs')
+  assert.equal(openFolder(savedNote,home,x=>x),fs.realpathSync.native(home))
+  assert.throws(()=>openFolder(savedNote,os.homedir(),()=>true))
+  const recent=await call('brain_recent',{boxId:id})
+  assert(recent.entries.some(x=>x.id===n.id&&x.createdAt&&x.updatedAt.includes('T')))
+  const archived=await post({version:upload.version,node:{...savedNote,archived:true}})
+  const found=await call('brain_read',{boxId:id,archive:'only'})
+  assert.equal(found.entries[0].id,n.id)
+  assert.equal(found.entries[0].archived,true)
+  assert(!(await call('brain_recent',{boxId:id})).entries.some(x=>x.id===n.id))
+  assert(!(await call('brain_read',{boxId:id,kind:'items'})).entries.some(x=>x.id===n.id))
+  const restored=await call('brain_write_batch',{boxId:id,expectedEtag:archived.version,requestId:'restore',reason:'test',operations:[{kind:'item',id:n.id,revision:found.entries[0].revision,archived:false}]})
+  const again=ws.read(id).nodes.find(x=>x.id===n.id)
+  assert(!again.archived)
+  assert.equal(again.pictures[0].hash,hash)
+  assert.equal(restored.status,'applied')
+  assert(ws.read(id).nodes.find(x=>x.title==='Обзор').links.includes(n.id))
+  const context=await call('brain_context',{boxId:id,clusterId:edited.areaInfo.at(-1).id,limit:4})
+  assert(context.entries.length>=2&&context.entries.every(n=>!n.archived&&n.decisionState==='current'))
+  const draft=await call('brain_duplicates',{boxId:id,draft:{title:again.title},includeArchive:true})
+  assert(draft.entries.some(p=>p.first.id===again.id))
+  const cloned=await post({version:restored.etag,node:{title:again.title,area:'Библиотека',text:'Дополнительное описание',tags:['важно'],links:['a']}})
+  const keep=cloned.nodes.at(-1)
+  const mentions=await post({version:cloned.version,node:{title:'Связи',area:'Курс',text:'[['+again.id+'|Перейти]]'}})
+  const pairs=await call('brain_duplicates',{boxId:id,expectedEtag:mentions.version})
+  assert(pairs.entries.some(p=>[p.first.id,p.second.id].includes(keep.id)&&p.reason==='title'))
+  assert((await post({action:'duplicates'})).entries.length)
+  const op={kind:'merge',keep:keep.id,other:again.id,keepRevision:keep.revision,otherRevision:again.revision}
+  const mergeInput={boxId:id,requestId:'pair',reason:'test',expectedEtag:mentions.version,operations:[op]}
+  await assert.rejects(()=>call('brain_write_batch',{...mergeInput,operations:[{...op,otherRevision:1}]}))
+  const result=await call('brain_write_batch',mergeInput)
+  assert.deepEqual(await call('brain_write_batch',mergeInput),result)
+  const readMerged=ws.read(id)
+  const kept=readMerged.nodes.find(n=>n.id===keep.id),old=readMerged.nodes.find(n=>n.id===again.id)
+  assert(kept.details.includes(again.text)&&kept.pictures[0].hash===hash&&kept.folders.includes(home))
+  assert(kept.areaIds.includes(again.areaIds[0])&&kept.areaIds.includes(keep.areaIds[0]))
+  assert.equal(old.mergedInto,keep.id);assert(old.archived)
+  assert.deepEqual(readMerged.nodes.at(-1).links,[keep.id])
+  assert.equal(readMerged.nodes.at(-1).text,'[['+keep.id+'|Перейти]]')
+  assert((await call('brain_read',{boxId:id,archive:'only'})).entries.some(x=>x.id===again.id))
+  assert(!(await call('brain_context',{boxId:id})).entries.some(x=>x.id===again.id))
+  const undo=await call('brain_write_batch',{...mergeInput,requestId:'undo',expectedEtag:result.etag,operations:[{kind:'undoMerge',batch:result.batch}]})
+  const restoredPair=ws.read(id)
+  assert.equal(restoredPair.nodes.at(-1).text,mentions.nodes.at(-1).text)
+  assert.deepEqual(restoredPair.nodes.at(-1).links,[again.id])
+  assert(!restoredPair.nodes.find(n=>n.id===again.id).archived)
+  const repeat=await post({version:undo.etag,review:{...op,keepRevision:kept.revision+1,otherRevision:old.revision+1}})
+  const editAfter=await post({version:repeat.version,node:{...repeat.nodes.at(-1),title:'Свежая правка'}})
+  await assert.rejects(()=>call('brain_write_batch',{...mergeInput,requestId:'stale',expectedEtag:editAfter.version,operations:[{kind:'undoMerge',batch:repeat.batch}]}))
+  assert.equal(ws.read(id).nodes.at(-1).title,'Свежая правка')
+
  }finally{server.close()}
  }finally{ws.close();await client.close()}
 })
@@ -344,9 +407,71 @@ test('Обновление принимается только из стабил
  assert(newer('v0.10.0','0.0.1'))
  assert(!newer('v0.0.1','0.0.1'))
  assert(!newer('v1.2.3-beta','0.0.1'))
- const stub=fields=>async()=>({ok:true,json:async()=>({tag_name:'v999.0.0',assets:[{name:'Kiponema-Windows-x64.zip',state:'uploaded'}],...fields})})
+ const stub=fields=>async()=>({ok:true,json:async()=>({tag_name:'v999.0.0',assets:[{name:'Kiponema-Windows-x64.zip',state:'uploaded',size:100,digest:'sha256:'+'a'.repeat(64)}],...fields})})
+ await assert.rejects(()=>latest(stub({assets:[{name:'Kiponema-Windows-x64.zip',state:'uploaded'}]})))
  assert.equal(await latest(stub({draft:true})),null)
  assert.equal(await latest(stub({prerelease:true})),null)
  assert.equal(await latest(stub({tag_name:'v5.0.0/other'})),null)
  assert.match((await latest(stub({}))).url,/^https:\/\/github\.com\/nikita4yb-arch\/Kiponema-open-source\/releases\/download\/v999\.0\.0\/Kiponema-Windows-x64\.zip$/)
+})
+test('Камера и расположение групп устойчивы к большому смещению',()=>{
+ const out=path.join(os.tmpdir(),'kiponema-pack-'+require('node:crypto').randomUUID()+'.cjs')
+ require('esbuild').buildSync({entryPoints:['ui/graph.jsx'],bundle:true,platform:'node',outfile:out})
+ try{
+  const {boundCamera,indexOf,arrange,installLayout}=require(out)
+  installLayout(new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('garden/layout.wasm'))).exports)
+  assert.deepEqual(boundCamera([1e5,-1e5,1],1200,800),[90,-60,1])
+  const areas=Array.from({length:45},(_,i)=>'Example '+i)
+  const nodes=Array.from({length:543},(_,i)=>({id:String(i),title:'Text '+i,area:areas[i<95?0:i%45],links:[]}))
+  for(const [w,h] of [[1350,740],[600,590],[350,560]]){
+   const map=arrange(indexOf({areas,nodes}),null,null,w,h)
+   assert.equal(map.pts.length,543)
+   assert(new Set(map.hubs.map(p=>Math.round(p.y))).size>28)
+   assert(map.pts.every(p=>p.x>0&&p.x<w&&p.y>0&&p.y<h))
+  }
+ }finally{fs.unlinkSync(out)}
+})
+
+test('Автообновление проверяет архив и переключает версию только после полной распаковки',async()=>{
+ const {member,stage,candidate}=require('./launcher/update.cjs')
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kiponema-update-'))
+ const app=path.join(dir,'Kiponema/resources/app')
+ for(const file of ['Kiponema.exe','resources/app/electron.cjs','resources/app/garden.cjs','resources/app/bridge.cjs','resources/app/runtime/Kiponema.exe','resources/app/server.cjs','resources/app/garden/app.html']){
+  const dst=path.join(dir,'Kiponema',file)
+  fs.mkdirSync(path.dirname(dst),{recursive:true});fs.writeFileSync(dst,'placeholder')
+ }
+ fs.writeFileSync(path.join(app,'package.json'),JSON.stringify({productName:'Kiponema Community',version:'999.0.0'}))
+ const zip=path.join(dir,'test.zip')
+ require('node:child_process').execFileSync('tar.exe',['-a','-cf',zip,'-C',dir,'Kiponema'])
+ const data=fs.readFileSync(zip),root=path.join(dir,'stage')
+ const digest='sha256:'+require('node:crypto').createHash('sha256').update(data).digest('hex')
+ const update={tag:'v999.0.0',digest,size:data.length,url:'https://github.com/nikita4yb-arch/Kiponema-open-source/releases/download/v999.0.0/Kiponema-Windows-x64.zip'}
+ const request=async url=>({url,ok:true,body:require('node:stream').Readable.from([data])})
+ for(const name of ['Kiponema/../escape','Kiponema/file:stream','Kiponema/CON','outside'])assert.throws(()=>member(root,name))
+ await assert.rejects(()=>stage({...update,digest:'sha256:'+'0'.repeat(64)},root,request))
+ assert.equal(candidate(root),null)
+ await stage(update,root,request)
+ assert.equal(candidate(root),path.join(root,update.tag,'Kiponema','Kiponema.exe'))
+ fs.writeFileSync(path.join(root,update.tag,'.failed'),'')
+ assert.equal(candidate(root),null)
+})
+
+test('Кнопка обновления и отложенный перезапуск',async()=>{
+ const {check}=require('./launcher/update.cjs')
+ const dialogs=[],runs=[],events=[]
+ const mock={latest:async()=>({tag:'v101.0.0'}),stage:async()=>events.push('checked'),candidate:()=> 'updated.exe'}
+ let response=1
+ const dialog={showMessageBox:async opts=>{dialogs.push(opts);events.push('dialog');return {response}}}
+ const restart=async exe=>runs.push(exe)
+ await check({dialog,restart},false,mock)
+ assert.deepEqual(events,['checked','dialog'])
+ assert.equal(dialogs[0].cancelId,1)
+ assert.deepEqual(dialogs[0].buttons,['Обновить и перезапустить','Позже'])
+ await check({dialog,restart},false,mock)
+ assert.equal(dialogs.length,1);assert.deepEqual(runs,[])
+ response=0
+ await check({dialog,restart},true,mock)
+ assert.deepEqual(runs,['updated.exe'])
+ await check({dialog,restart},true,{...mock,stage:async()=>{throw Error('failed')}})
+ assert.equal(dialogs.at(-1).type,'warning');assert.equal(runs.length,1)
 })

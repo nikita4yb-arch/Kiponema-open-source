@@ -143,7 +143,7 @@ export function graphScene(layout,lines,hover,edge,active,linking,aim){
   const dense=layout.paths.length>100,atlas=layout.hubs.length>8
   if(lines)for(const [p,q] of layout.paths){
    const cross=p.c!==q.c,lit=hover===p.id||hover===q.id||edge?.a===p.id&&edge?.b===q.id
-   curve(p,q,cross?'var(--cross-edge,#7e9281)':p.c,lit?2.5:atlas?1:cross?1.5:1.2,lit?.96:(hover||edge) ? .045:atlas?(p.hub===q.hub?.27:.052):dense?.19:cross?.43:.36,!p.n,dense?.045:.095)
+   curve(p,q,cross?'var(--cross-edge,#7e9281)':p.c,lit?2.5:atlas?1:cross?1.5:1.2,lit?.96:(hover||edge) ? .045:atlas?(p.hub===q.hub?.24:.028):dense?.19:cross?.43:.36,!p.n,dense?.045:.095)
   }
   for(const p of layout.pts){
    const alpha=!linking&&hover&&!active.has(p.id)?.28:1

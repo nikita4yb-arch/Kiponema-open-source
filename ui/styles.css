@@ -414,3 +414,25 @@ button .lucide{transition:translate .25s var(--ease),rotate .25s var(--ease),sca
 .hubTitle.atlasTitle{font:540 14px Golos;letter-spacing:0;stroke-width:6}
 
 .svgFallback{pointer-events:none}.svgFallback .hitline{pointer-events:stroke}.svgFallback .vertex{pointer-events:all}
+
+.graphBox,[data-theme=dark] .graphBox{background-image:radial-gradient(ellipse at 38% 38%,color-mix(in srgb,var(--green) 5%,transparent),transparent 63%),radial-gradient(ellipse at 85% 72%,#679bb710,transparent 50%);background-size:cover}
+.graphBox:before,[data-theme=dark] .graphBox:before{background:radial-gradient(circle,color-mix(in srgb,var(--muted) 22%,transparent) .8px,transparent 1px) 0 0/25px 25px;mask-image:radial-gradient(ellipse,black 27%,transparent 78%)}
+.materials,.shots,.folderLink span{min-width:0}
+.materials{display:grid;gap:8px;margin-block:9px}
+.attachRow{display:flex;flex-wrap:wrap;gap:6px}
+.attachRow button,.folderLink{padding:9px 11px;background:var(--soft);color:var(--green);border:1px solid var(--line);font-size:13px}
+.folderLink{justify-content:flex-start;text-align:left}.folderLink span{overflow-wrap:anywhere}.folderLink svg{flex-shrink:0}
+.folderLink:hover,.attachRow button:hover{background:var(--select)}.materials input[hidden]{display:none}
+.materials .row input{min-width:0;flex:1}.materials [role=alert]{color:var(--accent)}
+.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(140px,100%),1fr));gap:8px}
+.shot{position:relative}.shot>button:first-child{background:var(--soft);width:100%;height:100%;overflow:hidden;padding:0;cursor:zoom-in;border:1px solid var(--line)}
+.shot img{display:block;width:100%;height:100%;object-fit:contain;max-height:220px}.shot button+button,.shot svg.lucide-maximize-2{position:absolute;right:6px;top:6px;background:#102121aa;color:white;padding:5px;border-radius:7px}
+.shot svg.lucide-maximize-2{width:25px;height:25px;top:auto;bottom:6px;opacity:0}.shot:hover svg.lucide-maximize-2{opacity:1}
+.photoView{position:fixed;inset:0;z-index:2000;display:flex;flex-direction:column;background:#070e11f5;color:white}
+.photoView>div{display:flex;align-items:center;gap:14px;padding:14px 22px}.photoView span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.photoView button{color:white;background:#ffffff16;padding:8px 12px}.photoView section{display:flex;overflow:auto;flex:1;min-height:0}
+.photoView img{margin:auto;max-width:100%;max-height:100%;cursor:zoom-in;flex:none}.photoView img.actual{max-width:none;max-height:none;cursor:zoom-out}
+.reader .actions{flex-wrap:wrap}
+
+.folderLink{width:100%;min-width:0}.folderLink>span{flex:1;display:grid;gap:3px}.folderLink b,.folderLink small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px}.folderLink b{font-weight:530;font-size:13px}.folderLink small{direction:rtl;text-align:left;unicode-bidi:plaintext}
+.searchStatus{display:block;padding:9px 12px}

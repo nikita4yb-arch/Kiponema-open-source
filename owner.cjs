@@ -36,7 +36,8 @@ function project(data){
   check(!n.contextPartial&&n.related.every(id=>members.has(id))&&(n.supersededBy||[]).every(id=>members.has(id)))
   const [area='',...extraAreas]=members.get(n.id)
   return {id:n.id,title:n.title,area,extraAreas,text:n.summary,details:n.details.join('\n\n'),
-   tags:n.tags,links:n.related,revision:n.revision,updated:timestamp(n.updatedAt),sourceLabel:n.sourceLabel,
+   tags:n.tags,links:n.related,revision:n.revision,created:timestamp(n.createdAt),createdDateOnly:/^(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})$/.test(n.createdAt),
+   updated:timestamp(n.updatedAt),dateOnly:/^(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})$/.test(n.updatedAt),sourceLabel:n.sourceLabel,
    decisionState:n.decisionState||'current',supersededBy:n.supersededBy||[],
    sourcePath:n.sourcePath,confidence:n.confidence,space:n.space,type:n.type,key:n.id+'.md'}
  })
@@ -112,5 +113,5 @@ function local(){
 }
 function readOwner(id){return local().read(id)}
 function updateOwner(id,input,actor){return local().apply(id,input,actor)}
-module.exports={readOwner,updateOwner,enabled,project,inspect}
+module.exports={root,picture:hash=>local().picture(hash),readOwner,updateOwner,enabled,project,inspect}
 if(require.main===module&&process.argv[2]==='--publish')publish()

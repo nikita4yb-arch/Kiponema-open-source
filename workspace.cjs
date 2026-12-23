@@ -1,5 +1,6 @@
 const {DatabaseSync}=require('node:sqlite')
 const {randomUUID,createHash}=require('node:crypto')
+const media=require('./materials.cjs')
 const icons=require('./icons.cjs')
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
 function requireTrue(v,msg='Проверь данные.'){if(!v)throw Error(msg)}
@@ -32,11 +33,11 @@ function materialize(base,delta){
  const by=new Map(cs.map(c=>[c.id,c]))
  const nodes=[...items.values()].map(n=>{
   const [area='',...extraAreas]=n.areaIds.map(id=>{const c=by.get(id);c.memberIds.push(n.id);return c.title})
-  return {...n,area,extraAreas}
+  return {...n,area,extraAreas,localPaths:media.paths(n)}
  })
  return {nodes,areas:cs.map(c=>c.title),areaInfo:cs,history:delta.history}
 }
-function change(base,delta,ops,actor){
+function change(base,delta,ops,actor,result){
  const {areas,items}=state(base,delta)
  const touched=new Set(),newIds=[]
  const put=(key,v)=>{const i=delta[key].findIndex(x=>x.id===v.id);if(i===-1)delta[key].push(v);else delta[key][i]=v}
@@ -46,11 +47,17 @@ function change(base,delta,ops,actor){
  }
  function storeNode(old,n){
   remember(old)
-  n.revision=(old?.revision||0)+1;n.updated=now
+  n.revision=(old?.revision||0)+1;n.updated=now;n.dateOnly=false
+  if(!old)n.created=now
   items.set(n.id,n);put('nodes',n)
  }
  for(const op of ops){
   requireTrue(op&&typeof op==='object')
+  if(op.kind==='merge'||op.kind==='undoMerge'){
+   requireTrue(ops.length===1,'Объединение и отмена выполняются отдельным пакетом.')
+   const fn=op.kind==='merge'?require('./merge.cjs').merge:require('./merge.cjs').undo
+   Object.assign(result,fn(items,delta.history,op,storeNode));continue
+  }
   const isArea=op.kind==='area'
   requireTrue(isArea||op.kind==='item')
   const id=op.id||(isArea?'cluster:':'')+randomUUID()
@@ -74,6 +81,7 @@ function change(base,delta,ops,actor){
    areas.set(id,c);put('areas',c)
    continue
   }
+  requireTrue(!old?.mergedInto,'Это исходная запись объединения. Открой актуальное знание или отмени объединение.')
   if(op.remove){
    requireTrue(old&&actor==='manual')
    requireTrue(![...items.values()].some(n=>n.supersededBy?.includes(id)),'На знание ссылается история решения.')
@@ -90,9 +98,21 @@ function change(base,delta,ops,actor){
   for(const k of ['text','details','sourceLabel','sourcePath','confidence','type','space']){
    if(op[k]!==undefined){requireTrue(typeof op[k]==='string');n[k]=op[k]}
   }
+  if(op.archived!==undefined){
+   requireTrue(typeof op.archived==='boolean')
+   n.archived=op.archived
+  }
+  if(actor==='manual'){
+   if(op.folders!==undefined)n.folders=list(op.folders).map(media.folderPath)
+   if(op.pictures!==undefined)n.pictures=op.pictures
+  }
   n.tags=list(op.tags??n.tags)
   n.areaIds=list(op.areaIds??old?.areaIds??[])
   if(actor==='ai'&&op.create)requireTrue(n.areaIds.length,'У нового знания должна быть область.')
+  // Metadata-only edits must not re-resolve historical wiki links.
+  if(old&&n.text===old.text&&n.details===old.details&&(op.links===undefined||JSON.stringify(op.links)===JSON.stringify(old.links))){
+   storeNode(old,n);continue
+  }
   const direct=list(op.links??old?.links??[]).filter(x=>!old?.autoLinks?.includes(x))
   const auto=refs(n.text+'\n'+n.details,items).filter(x=>x!==id&&!direct.includes(x))
   n.autoLinks=auto;n.links=list([...direct,...auto])
@@ -156,7 +176,10 @@ function createWorkspace(file,baseRead){
    const delta=structuredClone(previous)
    let ops=input.operations
    if(actor==='manual'){
-    if(input.areaEdit){
+    if(input.review){
+     requireTrue(['merge','undoMerge'].includes(input.review.kind))
+     ops=[input.review]
+    }else if(input.areaEdit){
      const a=input.areaEdit,c=db.areaInfo[a.index]
      requireTrue(Number.isInteger(a.index)&&a.index>=0&&a.index<=db.areas.length)
      ops=[{...a,kind:'area',id:c?.id,revision:c?.revision,create:!c}]
@@ -167,23 +190,25 @@ function createWorkspace(file,baseRead){
       const c=db.areaInfo[db.areas.indexOf(a)]
       requireTrue(c,'Область не найдена.');return c.id
      })
+     if(n.pictures!==undefined&&!input.remove)n.pictures=media.saveImages(sql,n.pictures)
      ops=[{...n,kind:'item',areaIds,create:!n.id,remove:input.remove===true}]
     }
    }
    requireTrue(Array.isArray(ops)&&ops.length>0&&ops.length<=500)
-   const created=change(base,delta,ops,actor)
+   const result={}
+   const created=change(base,delta,ops,actor,result)
    const view=materialize(base,delta)
    const counts={count:view.nodes.length,areas:view.areas.length,links:view.nodes.reduce((s,n)=>s+n.links.length,0)}
    sql.prepare('INSERT INTO boxes VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET rev=excluded.rev,delta=excluded.delta,counts=excluded.counts')
     .run(id,db.boxName,rev+1,base.version,JSON.stringify(delta),JSON.stringify(counts))
    const next=load(id).db
-   if(actor==='manual')return {...next,created}
-   const receipt={status:'applied',boxId:id,requestId:request,etag:next.version,created,changes:ops.length}
+   if(actor==='manual')return {...next,created,...result}
+   const receipt={status:'applied',boxId:id,requestId:request,etag:next.version,created,...result,changes:result.affected||ops.length}
    sql.prepare('INSERT INTO receipts VALUES(?,?,?,?)').run(id,request,digest(input),JSON.stringify(receipt))
    return receipt
   })
  }
- return {read:id=>transaction(false,()=>load(id).db),apply,close:()=>sql.close()}
+ return {picture:hash=>media.picture(sql,hash),read:id=>transaction(false,()=>load(id).db),apply,close:()=>sql.close()}
 }
 module.exports={createWorkspace}
 

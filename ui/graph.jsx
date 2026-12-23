@@ -56,6 +56,55 @@ function solve(pts,hubs,idx,focus,gap,w,h){
  pts.forEach((p,i)=>{p.x=xy[i*5];p.y=xy[i*5+1]})
  return true
 }
+// Pack groups as soft disks. Strong connections pull their centers together.
+// Positions are deterministic so an unchanged graph does not jump on refresh.
+function islands(groups,idx,w,h){
+ const count=groups.length
+ const cell=Math.sqrt(w*h/count),base=Math.min(18,cell*.115)
+ const centers=groups.map(({a,items},i)=>{
+  const t=i*phi+.24,d=.44*Math.sqrt((i+.2)/count)
+  const size=Math.sqrt(items.filter(n=>n.area===a).length)
+  return {a,x:w*d*Math.cos(t),y:h*d*Math.sin(t),radius:base*(1.85+.52*size),size}
+ })
+ const by=new Map(centers.map((p,i)=>[p.a,i])),weights=new Map()
+ for(const [a,b] of idx.edges){
+  const i=by.get(a.area),j=by.get(b.area)
+  if(i===j||i==null||j==null)continue
+  const key=Math.min(i,j)*count+Math.max(i,j)
+  weights.set(key,(weights.get(key)||0)+1)
+ }
+ const edges=Array.from(weights,([k,n])=>[centers[Math.floor(k/count)],centers[k%count],Math.log1p(n)])
+ for(let pass=0;pass<(count>350?0:72);pass++){
+  const cooling=Math.max(0,1-pass/58)
+  for(const [a,b,weight] of edges){
+   const f=.009*cooling*weight,dx=(a.x-b.x)*f,dy=(a.y-b.y)*f
+   a.x-=dx;a.y-=dy;b.x+=dx;b.y+=dy
+  }
+  for(let i=0;i<count;i++){
+   const a=centers[i]
+   a.x*=1-.022*cooling*h/w;a.y*=1-.022*cooling*w/h
+   for(let j=0;j<i;j++){
+    const b=centers[j],dx=a.x-b.x,dy=a.y-b.y,d=Math.hypot(dx,dy)||1
+    const separation=(a.radius+b.radius)*1.09
+    if(d>=separation)continue
+    const f=.49*(separation/d-1)
+    a.x+=f*dx;a.y+=f*dy;b.x-=f*dx;b.y-=f*dy
+   }
+  }
+ }
+ const span=k=>[Math.min(...centers.map(p=>p[k]-p.radius)),Math.max(...centers.map(p=>p[k]+p.radius))]
+ const [l,r]=span('x'),[t,b]=span('y')
+ const sx=w*.96/(r-l),sy=h*.94/(b-t),scale=Math.min(sx,sy)
+ return centers.map(p=>({x:w/2+(p.x-(l+r)/2)*sx,y:h/2+(p.y-(t+b)/2)*sy,
+  r:base*scale*1.07,radius:p.radius*scale}))
+}
+export function boundCamera([x,y,z],w,h){
+ const limit=(n,size)=>{
+  const room=size*(.075+Math.max(0,z-1)*.47)
+  return Math.max(-room,Math.min(room,n))
+ }
+ return [limit(x,w),limit(y,h),z]
+}
 export function arrange(idx,area,focus,w,h){
  const groups=idx.groups.filter(g=>g.items.length||g.a===area)
  const pts=[],hubs=[],paths=[]
@@ -74,27 +123,18 @@ export function arrange(idx,area,focus,w,h){
   const atlas=shown.length>8
   if(atlas){
    const order=new Map(idx.areas.map((a,i)=>[a,i]))
-   shown.sort((a,b)=>order.get(a.a)-order.get(b.a))
+   shown.sort((a,b)=>b.items.length-a.items.length||order.get(a.a)-order.get(b.a))
   }
-  const loc=[[.50,.48],[.218,.228],[.777,.226],[.237,.759],[.78,.754]]
-  const grid=Math.min(shown.length,Math.max(1,Math.round(Math.sqrt(shown.length*w/h))))
+  const packed=shown.length>1?islands(shown,idx,w,h):null
   shown.forEach(({a,items},j)=>{
    const simple=shown.length===1
-   const [fx,fy]=simple?[.5,.48]:shown.length===5?loc[j]:[(j%grid+.5)/grid,(Math.floor(j/grid)+.5)/Math.ceil(shown.length/grid)]
-   let x=fx*w,y=fy*h
-   const cols=grid,rows=Math.ceil(shown.length/cols)
-   const cell=Math.min(w/cols,h/rows)
-   if(atlas){
-    const row=Math.floor(j/cols),column=row%2?cols-1-j%cols:j%cols
-    x=(column+.5+(row%2?.075:-.075))*w/cols
-    y=(row+.44+Math.sin(column*1.8+row)*.065)*h/rows
-   }
-   const central=a==='Кипонема'||simple
-   const r=Math.min(w,h)
-   const hub={x,y,a,c:hue(a),id:'@'+a,r:atlas?Math.max(7,Math.min(17,cell*.124)):Math.max(17,Math.min(central?36:27,r*(central?.051:.04))),name:a||'Без области',size:items.length}
+   const center=packed?.[j]
+   const x=center?.x??w/2,y=center?.y??h*.48
+   const r=simple?Math.max(17,Math.min(36,Math.min(w,h)*.051)):atlas?Math.max(6,Math.min(18,center.r)):Math.min(27,center.r*1.35)
+   const hub={x,y,a,c:hue(a),id:'@'+a,r,name:a||'Без области',size:items.length}
    hubs.push(hub)
-   const rx=simple?w*.39:shown.length===5?w*.171:w/grid*.4
-   const ry=simple?h*.38:shown.length===5?h*.198:h/Math.ceil(shown.length/grid)*.4
+   const rx=simple?w*.39:center.radius
+   const ry=simple?h*.38:center.radius
    const primary=simple?items:items.filter(n=>n.area===a)
    primary.forEach((n,i)=>{
     const t=(i*phi+j*1.22+.42)
@@ -103,11 +143,12 @@ export function arrange(idx,area,focus,w,h){
     const rad=Math.min(12,4+Math.sqrt(idx.degree.get(n.id))*1.85)*(simple?1.2:1)
     const p=point(n,x+Math.cos(angle)*rx*d,y+Math.sin(angle)*ry*d,i,rad)
     if(atlas){
-     const theta=2.12+4.95*((i*.618034+j*.139)%1)
-     const distance=.57+.43*Math.sqrt((i+.5)/primary.length)
-     p.x=x+Math.cos(theta)*w/cols*.44*distance
-     p.y=y+Math.sin(theta)*h/rows*.41*distance
-     p.r=Math.max(1.6,Math.min(4.2,cell*.029))*Math.min(1.3,rad/8)
+     const theta=t+.085*Math.sin(i*3.1+j)
+     const inner=r+10,outer=Math.max(inner+4,center.radius*.97)
+     const distance=Math.sqrt(inner*inner+(outer*outer-inner*inner)*(i+.55)/primary.length)
+     p.x=x+Math.cos(theta)*distance
+     p.y=y+Math.sin(theta)*distance
+     p.r=Math.max(1.65,Math.min(4.3,r*.215))*Math.min(1.35,rad/7)
     }
     p.hub=hub;pts.push(p)
    })
@@ -136,7 +177,7 @@ export function arrange(idx,area,focus,w,h){
     p.x+=dx*push;p.y+=dy*push
     if(!focus||k){q.x-=dx*push;q.y-=dy*push}
    }
-   p.x=Math.max(22,Math.min(w-22,p.x));p.y=Math.max(25,Math.min(h-28,p.y))
+
   }
  }
  // Minimise local edge length without disturbing already separated positions.
@@ -167,6 +208,11 @@ export function arrange(idx,area,focus,w,h){
    if(!change)break
   }
  }
+ }
+ // Fit once after relaxation. Clipping each point separately creates straight walls.
+ const factor=pts.reduce((k,p)=>Math.min(k,Math.max(1,w/2-14)/(Math.abs(p.x-w/2)+p.r),Math.max(1,h/2-14)/(Math.abs(p.y-h/2)+p.r)),1)
+ if(factor<1)for(const p of [...pts,...hubs]){
+  p.x=w/2+(p.x-w/2)*factor;p.y=h/2+(p.y-h/2)*factor;p.r*=Math.sqrt(factor)
  }
  for(const [a,b] of idx.edges)if(points.has(a.id)&&points.has(b.id))paths.push([points.get(a.id),points.get(b.id)])
  for(const p of pts)if(p.hub&&(p.i<4||!idx.degree.get(p.id)))paths.push([p.hub,p])
@@ -239,8 +285,9 @@ export default function Graph({overview,readOnly,idx,area,setArea,focus,setFocus
  function complete(id){if(from===id){source(null);return}connect(from,id);stopLink()}
  useEffect(()=>{const key=e=>{if(e.key==='Escape'&&linking){e.stopImmediatePropagation();stopLink()}};window.addEventListener('keydown',key,true);return()=>window.removeEventListener('keydown',key,true)},[linking])
  useEffect(()=>()=>cancelAnimationFrame(frame.current),[])
- function pan(next){cancelAnimationFrame(frame.current);live.current=goal.current=next;C(next)}
- function glide(next){showEdge(null);
+ useEffect(()=>{pan(live.current)},[w,h])
+ function pan(next){next=boundCamera(next,w,h);cancelAnimationFrame(frame.current);live.current=goal.current=next;C(next)}
+ function glide(next){showEdge(null);next=boundCamera(next,w,h);
   if(reduced())return pan(next)
   cancelAnimationFrame(frame.current)
   goal.current=next
@@ -256,7 +303,7 @@ export default function Graph({overview,readOnly,idx,area,setArea,focus,setFocus
  }
  const fit=()=>glide([0,0,1])
  function zoom(f,x=w/2,y=h/2){
-  const [a,b,k]=goal.current,g=Math.min(5,Math.max(.53,k*f))
+  const [a,b,k]=goal.current,g=Math.min(5,Math.max(.78,k*f))
   glide([x-w/2+(a-x+w/2)*g/k,y-h/2+(b-y+h/2)*g/k,g])
  }
  const layout=useMemo(()=>arrange(idx,area,focus,w,h),[idx,area,focus,w,h])
@@ -264,6 +311,22 @@ export default function Graph({overview,readOnly,idx,area,setArea,focus,setFocus
   const transform=p=>({...p,x:w/2+(p.x-w/2)*z+dx,y:h/2+(p.y-h/2)*z+dy,r:p.r*Math.min(1.25,Math.sqrt(z))})
   return {hubs:layout.hubs.map(transform),pts:layout.pts.map(transform)}
  },[layout,w,h,z,dx,dy])
+ const names=useMemo(()=>{
+  const result=new Map(),boxes=[]
+  if(hubs.length<=8)return result
+  const sorted=[...hubs].sort((a,b)=>Number(b.id===hover)-Number(a.id===hover)||b.size-a.size)
+  const limit=all||z>1.55?hubs.length:Math.max(3,Math.floor(w*h*z*z/97000))
+  for(const p of sorted){
+   if(result.size>=limit)break
+   const name=crop(p.name,p.id===hover?38:z>1.5?24:18)
+   const x=p.x,y=p.y+p.r+17,d=labelWidth(name)/2
+   if(p.id!==hover&&(x-d<0||x+d>w||y>h-10||y<10||
+    boxes.some(q=>Math.abs(q.x-x)<q.d+d&&Math.abs(q.y-y)<24)||
+    hubs.some(q=>q!==p&&Math.abs(x-q.x)<q.r+d&&Math.abs(y-q.y)<q.r+14)))continue
+   boxes.push({x,y,d});result.set(p.id,name)
+  }
+  return result
+ },[hubs,w,h,z,hover,all])
  const active=useMemo(()=>{
   const nodes=new Set([hover])
   if(hover)for(const [p,q] of layout.paths){if(p.id===hover)nodes.add(q.id);if(q.id===hover)nodes.add(p.id)}
@@ -365,7 +428,7 @@ export default function Graph({overview,readOnly,idx,area,setArea,focus,setFocus
  <circle r={p.r+4} fill="transparent"/>
  <Mark a={p.a} size={p.r*1.1} x={-p.r*.55} y={-p.r*.55} color="var(--node-icon,#fffff9)" strokeWidth={1.6}/>
  <title>{p.name}</title>
- {hubs.length>8?(hover===p.id||w*z/Math.ceil(Math.sqrt(hubs.length*w/h))>81)&&<text className="hubTitle atlasTitle" textAnchor="middle" y={p.r+22}>{crop(p.name,Math.max(5,Math.min(24,Math.floor(w*z/Math.ceil(Math.sqrt(hubs.length*w/h))/8.5))))}</text>:<text className="hubTitle" style={{fontSize:w<670?17:p.r>29?26:22}} textAnchor="middle" y={p.r+27}>{crop(p.name,22)}</text>}</g>)}
+ {hubs.length>8?names.has(p.id)&&<text className="hubTitle atlasTitle" textAnchor="middle" y={p.r+22}>{names.get(p.id)}</text>:<text className="hubTitle" style={{fontSize:w<670?17:p.r>29?26:22}} textAnchor="middle" y={p.r+27}>{crop(p.name,22)}</text>}</g>)}
  {labels.map(({x,y,label,p})=><text key={p.id} className="pointText" x={x} y={y+5} fill={hover===p.id?p.c:'var(--point-label,#344a40)'} opacity={!linking&&hover&&!active.has(p.id)?.48:1} textAnchor="middle" {...events(p)}>{label}</text>)}
  </svg>
  {edge&&idx.by.has(edge.a)&&idx.by.has(edge.b)&&<div className="edgeInfo" onPointerDown={e=>e.stopPropagation()} style={{left:edge.x,top:edge.y}}>

@@ -13,7 +13,7 @@ builder.Logging.ClearProviders();
 var port = int.Parse(args[0]);
 builder.WebHost.ConfigureKestrel(k => {
     k.Listen(IPAddress.Loopback, port);
-    k.Limits.MaxRequestBodySize = 2097152;
+    k.Limits.MaxRequestBodySize = 25 * 1024 * 1024;
     k.AddServerHeader = false;
 });
 var app = builder.Build();
