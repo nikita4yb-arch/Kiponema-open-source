@@ -1,0 +1,12 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kiponema · Подключение ИИ</title>
+<script src="/theme.js"></script><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/guide.css"></head>
+<body><main><a href="/">← К карте знаний</a><h1>Подключение ИИ</h1>
+<p>Выбери доступ для своего приложения. Hermes, Codex и другие клиенты с поддержкой MCP запускают коннектор через stdio. Модель выбираешь в самом клиенте.</p>
+<div class="switch"><button data-kind="config" aria-pressed="true">Только поиск</button><button data-kind="full" aria-pressed="false" disabled>Чтение и правки</button></div>
+<p id="about" role="status">Получаю настройки…</p>
+<div class="bar"><h2>Конфигурация MCP</h2><button id="copy" disabled>Скопировать</button></div>
+<pre></pre>
+<details><summary>Как подключить</summary><p>В настройках MCP выбери локальный сервер stdio. Если клиент принимает JSON, вставь конфигурацию. Если раздел mcpServers уже есть, добавь в него только запись kiponema-local. При ручной настройке перенеси команду, аргументы и переменные окружения по отдельности.</p>
+<p id="runtime"></p><p>Перезапусти подключение. Если уже есть сервер garden с тем же путём, достаточно переподключить его. Внешний клиент может передавать результаты своему провайдеру. Для приватной работы выбери локальную модель и доверенный клиент.</p></details>
+<h2>Проверка в чате</h2><blockquote></blockquote><div id="tools"></div>
+</main><script src="/guide.js"></script></body></html>
