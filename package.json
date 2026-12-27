@@ -3,6 +3,7 @@
   "productName": "Kiponema Community",
   "private": true,
   "version": "0.0.4",
+  "license": "AGPL-3.0-only",
   "main": "electron.cjs",
   "scripts": {
     "start": "electron .",
