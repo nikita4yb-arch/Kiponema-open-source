@@ -6,5 +6,4 @@ if(process.env.ZIG||!fs.existsSync('garden/layout.wasm')){
 const moduleWasm=new WebAssembly.Module(fs.readFileSync('garden/layout.wasm'))
 if(WebAssembly.Module.imports(moduleWasm).length)throw Error('Unexpected WASM imports')
 execFileSync('dotnet',['build','host','-c','Release','--nologo','-o',require('node:path').dirname(require('./host-path.cjs'))],{stdio:'inherit'})
-require('esbuild').buildSync({entryPoints:['ui/main.jsx'],bundle:true,external:['/fonts/*','/Eva/*'],minify:true,outfile:'garden/atlas.js',define:{'process.env.NODE_ENV':'"production"'},legalComments:'eof'})
-fs.copyFileSync('ui/atlas.html','garden/app.html')
+require('./build-ui.cjs')('garden')
